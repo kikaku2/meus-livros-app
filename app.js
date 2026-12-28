@@ -304,6 +304,11 @@ function bookMatchesSearch(book, query){
 }
 /* Lembrete de backup: acervo não vazio e último backup há >30 dias
    (ou nunca), respeitando o "agora não" (snooze). */
+/* "Agora nao" do banner: adia o lembrete por 7 dias. */
+function backupSnoozeUntil(now, days){
+  const t = now ? new Date(now).getTime() : Date.now();
+  return new Date(t + (days == null ? 7 : days) * 24 * 3600 * 1000).toISOString();
+}
 function backupReminderDue(lastBackupAt, snoozeUntil, bookCount, now){
   if (!bookCount) return false;
   const t = now ? new Date(now).getTime() : Date.now();
@@ -797,7 +802,7 @@ if (typeof module !== 'undefined' && module.exports){
     mergeBooks, replaceBooks, sortBooks, mapSubjects, GENRE_PRESETS,
     titleVariants, canonicalTitle, candidateScore, mergeCandidates,
     buildSearchQueries, authorLastWord, escHtml, localDateStr, isValidDateStr,
-    validCoverUrl, validCoverData, bookMatchesSearch, backupReminderDue,
+    validCoverUrl, validCoverData, bookMatchesSearch, backupReminderDue, backupSnoozeUntil,
     queueOrder, moveInQueue, renumberQueue, roulettePool, roulettePick,
     logReading, diaryStats, estimateFinish, finishedInYear, goalProgress,
     monthlyFinished, ratingDistribution, nextInSeries, readCount,
@@ -967,10 +972,7 @@ function renderHome(){
         <button class="btn" id="home-import">Importar backup/lista</button>
       </div></div>`;
     $('home-add').onclick = () => openForm(null);
-    $('home-import').onclick = () => {
-      renderStats(); $('import-result').textContent = '';
-      openSheet('stats-backdrop');
-    };
+    $('home-import').onclick = () => openDrawer();
     return;
   }
   const year = new Date().getFullYear();
@@ -1159,7 +1161,7 @@ document.addEventListener('keydown', e => {
 });
 document.querySelectorAll('[data-close]').forEach(el =>
   el.addEventListener('click', () => closeSheet(el.dataset.close)));
-document.querySelectorAll('.sheet-backdrop').forEach(el =>
+document.querySelectorAll('.sheet-backdrop,.drawer-backdrop').forEach(el =>
   el.addEventListener('click', e => { if (e.target === el) closeSheet(el.id); }));
 
 /* ---------- detalhe ---------- */
@@ -1995,7 +1997,18 @@ for (const btn of $('theme-seg').children) btn.onclick = () => {
   state.theme = btn.dataset.themeVal; render(); persistSettings();
 };
 $('btn-theme').onclick = () => { $('theme-row').hidden = !$('theme-row').hidden; };
-$('btn-stats').onclick = () => { renderStats(); $('import-result').textContent=''; openSheet('stats-backdrop'); };
+$('btn-stats').onclick = () => { renderStats(); openSheet('stats-backdrop'); };
+function openDrawer(){
+  $('drawer-summary').textContent = $('summary').textContent;
+  $('drawer-last-backup').textContent = state.lastBackupAt
+    ? 'Último backup exportado em ' + fmtDate(state.lastBackupAt.slice(0, 10)) + '.'
+    : 'Nenhum backup exportado ainda neste aparelho.';
+  openSheet('drawer-backdrop');
+}
+$('btn-menu').onclick = () => openDrawer();
+$('btn-menu-stats').onclick = () => {
+  closeSheet('drawer-backdrop'); renderStats(); openSheet('stats-backdrop');
+};
 $('fab').onclick = () => openForm(null);
 let searchTimer = null;
 $('search').addEventListener('input', e => {
@@ -2006,13 +2019,10 @@ $('search').addEventListener('input', e => {
     render();
   }, 150);
 });
-$('btn-banner-backup').onclick = () => {
-  renderStats(); $('import-result').textContent = '';
-  openSheet('stats-backdrop');
-};
+$('btn-banner-backup').onclick = () => openDrawer();
 $('btn-banner-snooze').onclick = async () => {
-  state.backupSnoozeUntil =
-    new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+  state.backupSnoozeUntil = backupSnoozeUntil();
+  $('backup-banner').hidden = true; /* some na hora, sem esperar gravar */
   await persistSettings(); render();
 };
 $('sort').addEventListener('change', e => { state.sort = e.target.value; render(); persistSettings(); });
@@ -2073,17 +2083,9 @@ $('btn-roulette-start').onclick = async () => {
   }
 };
 
-/* cabeçalho recolhível: título/resumo somem ao rolar nas listas;
-   abas + busca + filtros continuam acessíveis */
-let headerCompact = false;
-window.addEventListener('scroll', () => {
-  const y = window.scrollY;
-  const compact = headerCompact ? y > 60 : y > 150;
-  if (compact !== headerCompact){
-    headerCompact = compact;
-    $('top').classList.toggle('compact', compact);
-  }
-}, { passive: true });
+/* v2.1: sem cabeçalho recolhível. O título rola com a página e só a
+   barra de abas+busca+chips fica fixa (altura estável, sem listener
+   de scroll) — a versão que encolhia ao rolar oscilava no Redmi. */
 
 /* ---------- início ---------- */
 (async function init(){
@@ -2117,7 +2119,7 @@ window.addEventListener('scroll', () => {
     } else {
       state.storageBlocked = true;
       books = [];
-      toast('Não consegui ler sua biblioteca neste aparelho. Nada será gravado por cima — feche e reabra o app; se persistir, restaure um backup em Estatísticas.');
+      toast('Não consegui ler sua biblioteca neste aparelho. Nada será gravado por cima — feche e reabra o app; se persistir, restaure um backup pelo menu ☰.');
     }
   }
   state.books = books;

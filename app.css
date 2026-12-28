@@ -155,14 +155,7 @@ select{font:inherit;font-size:16px;background:var(--surface);color:var(--text);b
    cabeçalho recolhível, donut de gêneros */
 html[data-theme="classica"]{--muted:#6d5638}
 .mini-progress>span{display:block;height:100%;background:var(--accent);border-radius:99px}
-.mini-title{display:none;font-family:var(--serif);font-weight:800;font-size:18px;align-self:center}
-.top{transition:padding .18s}
-.top.compact{padding-top:calc(8px + env(safe-area-inset-top))}
-.top.compact .top-title,.top.compact .theme-row,.top.compact .views{display:none}
-.top.compact .mini-title{display:block}
-.top.compact .icon-btn{width:40px;height:40px}
-body[data-screen="home"] .chips,body[data-screen="home"] .views,
-body[data-screen="home"] .queue-row{display:none}
+body[data-screen="home"] .chips,body[data-screen="home"] .toolbar{display:none}
 .chip{min-height:40px}
 .segmented button{min-height:44px}
 .tabs button{font-size:12px;padding:10px 1px}
@@ -215,6 +208,56 @@ body[data-screen="home"] .queue-row{display:none}
 .donut-legend{font-size:13.5px;line-height:1.85;color:var(--text)}
 .donut-legend .dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:7px}
 @media (prefers-reduced-motion:reduce){
-  .top,.goal-card .goal-bar>span,.goal-bar div{transition:none}
+  .goal-card .goal-bar>span,.goal-bar div{transition:none}
+  .drawer{animation:none}
   .roulette-result.spinning .cover-wrap{animation:none}
 }
+
+/* v2.1: correcoes do teste real no Redmi + menu lateral.
+   Causa raiz de 2 bugs: regras como .backup-banner{display:flex},
+   .theme-row{display:flex} e .queue-row{display:flex} venciam o
+   atributo hidden (a regra do navegador e fraca), entao banner,
+   seletor de tema e linha da roleta NUNCA sumiam -- o "Agora nao"
+   ate gravava o adiamento, mas o banner continuava visivel, e o
+   cabecalho ficava gigante. A recolhida ao rolar mudava a altura
+   do sticky em ~180px, a ancoragem de rolagem puxava o scroll de
+   volta e o cabecalho oscilava expandindo/encolhendo (tremida e
+   sobreposicao no video). Agora: [hidden] sempre vence, titulo
+   rola junto com a pagina e so abas+busca+chips ficam fixos numa
+   barra de altura estavel, sem listener de scroll. O corte a
+   esquerda das folhas vinha de overflow horizontal (segmentados
+   com nowrap mais largos que a tela): botoes agora encolhem com
+   reticencias e a pagina nao rola de lado. */
+[hidden]{display:none!important}
+html,body{overflow-x:clip}
+.top{position:static;border-bottom:0;padding-bottom:2px}
+.top-title{flex:1;min-width:0}
+.top-actions{flex:0 0 auto}
+.sticky-bar{position:sticky;top:0;z-index:20;background:var(--bg);
+  padding:10px 16px 8px;border-bottom:1px solid var(--border)}
+.sticky-bar .tabs{margin-top:0}
+.chips:empty{display:none}
+.toolbar{padding:2px 16px 0}
+.segmented{min-width:0;max-width:100%}
+.segmented button{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.theme-row .segmented{flex:1}
+.search-row{min-width:0}
+.search-row select{flex:0 1 132px;min-width:0}
+.sheet-backdrop{width:100%}
+.sheet{width:100%;max-width:640px;margin-left:auto;margin-right:auto}
+.bar-row{grid-template-columns:minmax(0,110px) minmax(0,1fr) 34px}
+.bar-row>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* menu lateral (drawer) */
+.drawer-backdrop{position:fixed;inset:0;width:100%;background:rgba(0,0,0,.5);z-index:60}
+.drawer{position:absolute;top:0;left:0;bottom:0;width:min(330px,88vw);
+  background:var(--bg);color:var(--text);overflow-y:auto;
+  padding:calc(18px + env(safe-area-inset-top)) 18px calc(22px + env(safe-area-inset-bottom));
+  border-radius:0 24px 24px 0;box-shadow:12px 0 34px rgba(0,0,0,.32);
+  animation:drawer-in .18s ease-out}
+@keyframes drawer-in{from{transform:translateX(-102%)}to{transform:translateX(0)}}
+.drawer-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:16px}
+.drawer-title{font-family:var(--serif);font-size:25px;font-weight:800;line-height:1.1}
+.drawer-close{position:static;flex:0 0 auto}
+.drawer-h3{font-family:var(--serif);margin:22px 0 8px}
+.menu-item{display:block;width:100%;text-align:left;margin-bottom:10px}
+.drawer .stack .btn{width:100%}

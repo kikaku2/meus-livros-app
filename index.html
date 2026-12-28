@@ -19,14 +19,14 @@
 <body>
 <header class="top" id="top">
   <div class="top-row">
+    <button class="icon-btn" id="btn-menu" title="Menu" aria-label="Abrir menu" aria-haspopup="dialog">☰</button>
     <div class="top-title">
       <div class="kicker">Minha biblioteca</div>
       <h1>Meus Livros</h1>
       <div class="sub" id="summary">Carregando…</div>
     </div>
-    <div class="mini-title" aria-hidden="true">Meus Livros</div>
     <div class="top-actions">
-      <button class="icon-btn" id="btn-stats" title="Estatísticas e backup" aria-label="Estatísticas e backup">▦</button>
+      <button class="icon-btn" id="btn-stats" title="Estatísticas" aria-label="Estatísticas">▦</button>
       <button class="icon-btn" id="btn-theme" title="Trocar tema" aria-label="Trocar tema">◐</button>
     </div>
   </div>
@@ -38,6 +38,9 @@
       <button data-theme-val="editorial">Editorial Moderno</button>
     </div>
   </div>
+</header>
+
+<div class="sticky-bar" id="sticky-bar">
   <nav class="tabs segmented big" id="tabs" aria-label="Telas da biblioteca">
     <button data-tab="home">Início</button>
     <button data-tab="lido">Lidos <span class="count" id="count-lido"></span></button>
@@ -61,6 +64,15 @@
   </div>
   <div class="chips" id="genre-chips"></div>
   <div class="chips" id="tag-chips"></div>
+</div>
+
+<div class="backup-banner" id="backup-banner" hidden>
+  <span>💾 Faz tempo que você não exporta um backup. Se este aparelho limpar os dados, a biblioteca some.</span>
+  <button class="btn small primary" id="btn-banner-backup">Fazer backup</button>
+  <button class="btn small ghost" id="btn-banner-snooze">Agora não</button>
+</div>
+
+<div class="toolbar" id="toolbar">
   <div class="queue-row" id="queue-row" hidden>
     <button class="btn small primary" id="btn-roulette">🎲 O que ler agora?</button>
     <span class="hint">Sorteia do Quero ler (topo da fila tem mais chance). Ordene a fila no detalhe de cada livro.</span>
@@ -70,12 +82,6 @@
     <button data-view="grade">Grade</button>
     <button data-view="planilha">Planilha</button>
   </div>
-</header>
-
-<div class="backup-banner" id="backup-banner" hidden>
-  <span>💾 Faz tempo que você não exporta um backup. Se este aparelho limpar os dados, a biblioteca some.</span>
-  <button class="btn small primary" id="btn-banner-backup">Fazer backup</button>
-  <button class="btn small ghost" id="btn-banner-snooze">Agora não</button>
 </div>
 
 <main id="home" class="home" hidden></main>
@@ -83,6 +89,34 @@
 <div id="empty" class="empty" hidden></div>
 
 <button id="fab" class="fab" aria-label="Adicionar livro">+ Livro</button>
+
+<!-- Menu lateral -->
+<div class="drawer-backdrop" id="drawer-backdrop" hidden>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-label="Menu">
+    <div class="drawer-head">
+      <div>
+        <div class="kicker">Minha biblioteca</div>
+        <div class="drawer-title">Meus Livros</div>
+        <div class="sub" id="drawer-summary"></div>
+      </div>
+      <button class="sheet-close drawer-close" data-close="drawer-backdrop" aria-label="Fechar menu">×</button>
+    </div>
+    <button class="btn menu-item" id="btn-menu-stats">▦ Estatísticas e meta do ano</button>
+    <h3 class="drawer-h3">Backup e importação</h3>
+    <p class="hint">O backup é um arquivo JSON com os livros, capas e meta do ano, igual no Android e no iPhone. O CSV do Goodreads/Skoob entra juntando, sem duplicar. <strong>Importar juntando</strong> soma com o acervo atual sem duplicar (pelo ISBN ou título+autor) e sem apagar sua nota/comentário — serve também pra lista em lote. <strong>Restaurar substituindo</strong> troca o acervo inteiro pelo arquivo (com confirmação), pra voltar a um backup ou trocar de aparelho.</p>
+    <div class="stack">
+      <button class="btn primary" id="btn-export">Exportar backup</button>
+      <label class="btn file-btn center">Importar juntando (sem duplicar)<input type="file" id="import-input" accept=".json,application/json" hidden></label>
+      <label class="btn file-btn center danger-outline">Restaurar substituindo tudo<input type="file" id="restore-input" accept=".json,application/json" hidden></label>
+      <label class="btn file-btn center">Importar CSV (Goodreads / Skoob)<input type="file" id="csv-input" accept=".csv,text/csv" hidden></label>
+      <button class="btn" id="btn-export-csv">Exportar CSV (planilha)</button>
+      <p class="hint" id="import-result"></p>
+    </div>
+    <p class="hint">Seus livros ficam só neste aparelho, sem conta e sem nuvem. Guarde o backup num lugar seguro de vez em quando.</p>
+    <p class="hint" id="drawer-last-backup"></p>
+    <p class="hint">Meus Livros v2.1</p>
+  </aside>
+</div>
 
 <!-- Detalhe -->
 <div class="sheet-backdrop" id="detail-backdrop" hidden>
@@ -177,7 +211,7 @@
   </section>
 </div>
 
-<!-- Estatísticas / backup -->
+<!-- Estatísticas -->
 <div class="sheet-backdrop" id="stats-backdrop" hidden>
   <section class="sheet tall" role="dialog" aria-modal="true">
     <button class="sheet-close" data-close="stats-backdrop" aria-label="Fechar">×</button>
@@ -189,17 +223,7 @@
       <label class="field">Páginas no ano<input id="goal-pages" inputmode="numeric" placeholder="Ex.: 8000"></label>
     </div>
     <button class="btn" id="btn-goal">Salvar meta</button>
-    <h3>Backup e importação</h3>
-    <p class="hint">O backup é um arquivo JSON com os livros, capas e meta do ano, igual no Android e no iPhone. O CSV do Goodreads/Skoob entra juntando, sem duplicar. <strong>Importar juntando</strong> soma com o acervo atual sem duplicar (pelo ISBN ou título+autor) e sem apagar sua nota/comentário — serve também pra lista em lote. <strong>Restaurar substituindo</strong> troca o acervo inteiro pelo arquivo (com confirmação), pra voltar a um backup ou trocar de aparelho.</p>
-    <div class="stack">
-      <button class="btn primary" id="btn-export">Exportar backup</button>
-      <label class="btn file-btn center">Importar juntando (sem duplicar)<input type="file" id="import-input" accept=".json,application/json" hidden></label>
-      <label class="btn file-btn center danger-outline">Restaurar substituindo tudo<input type="file" id="restore-input" accept=".json,application/json" hidden></label>
-      <label class="btn file-btn center">Importar CSV (Goodreads / Skoob)<input type="file" id="csv-input" accept=".csv,text/csv" hidden></label>
-      <button class="btn" id="btn-export-csv">Exportar CSV (planilha)</button>
-      <p class="hint" id="import-result"></p>
-    </div>
-    <p class="hint">Seus livros ficam só neste aparelho, sem conta e sem nuvem. Guarde o backup num lugar seguro de vez em quando.</p>
+    <p class="hint">Backup, importação e CSV ficam no menu ☰, no canto superior esquerdo.</p>
   </section>
 </div>
 
