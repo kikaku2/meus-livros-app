@@ -9,7 +9,7 @@ const ASSETS = [
   'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'
 ];
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then(async c => { await c.addAll(ASSETS.slice(0,5)); await Promise.allSettled(ASSETS.slice(5).map(a => c.add(a))); }).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {
   event.waitUntil(
