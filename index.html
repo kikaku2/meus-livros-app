@@ -150,10 +150,26 @@
             <p class="hint" id="import-result"></p>
           </div>
           <p class="hint">Seus livros ficam só neste aparelho, sem conta e sem nuvem. Guarde o backup num lugar seguro de vez em quando.</p>
+          <div id="backup-auto"></div>
+          <div id="snapshot-list"></div>
+        </div>
+      </section>
+      <section class="menu-section" data-menu-section="diag">
+        <button class="btn menu-item menu-section-toggle" id="btn-menu-diag"
+          aria-expanded="false" aria-controls="menu-diag-panel">
+          <span class="menu-item-main">
+            <span>🩺 Diagnóstico</span>
+            <span class="menu-item-sub">Teste guiado e estado do app neste aparelho</span>
+          </span>
+          <span class="menu-chevron" aria-hidden="true">▸</span>
+        </button>
+        <div class="menu-section-panel" id="menu-diag-panel" hidden>
+          <div id="diag-content"></div>
+          <button class="btn primary" id="btn-copy-diag">Copiar diagnóstico</button>
         </div>
       </section>
     </nav>
-    <p class="hint">Meus Livros v2.3</p>
+    <p class="hint">Meus Livros v2.4</p>
   </aside>
 </div>
 

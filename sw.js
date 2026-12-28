@@ -5,7 +5,7 @@
    HTML/JS/CSS: stale-while-revalidate (serve o cache e atualiza em
    segundo plano) para nunca ficar preso numa versão velha; só
    respostas ok entram no cache (nada de cachear 404). */
-const CACHE = 'meus-livros-v8';
+const CACHE = 'meus-livros-v9';
 const ASSETS = [
   '.', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icon.svg'
 ];

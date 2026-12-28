@@ -305,3 +305,15 @@ html,body{overflow-x:clip}
 .drawer-quote{display:block;width:100%;text-align:left;background:var(--surface);border:1px solid var(--border);border-radius:13px;padding:11px 13px;margin:0 0 8px;color:var(--text);font:inherit;cursor:pointer}
 .drawer-quote-text{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-family:var(--serif);font-style:italic;font-size:14.5px;line-height:1.45}
 .drawer-quote-meta{display:block;font-size:12px;color:var(--muted);margin-top:5px}
+
+/* v2.4: diagnostico, snapshots, paginacao da lista */
+.diag-row{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--border);font-size:13.5px}
+.diag-row span{color:var(--muted)}
+.diag-row strong{text-align:right;font-weight:650}
+.diag-check{align-items:flex-start;font-size:13.5px;line-height:1.45;margin:10px 0}
+.diag-check input{flex:0 0 auto;margin-top:2px}
+.snapshot-row{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:13px;padding:10px 12px;margin:0 0 8px;font-size:14px}
+.snapshot-row .hint{margin:0}
+.show-more{grid-column:1/-1;width:100%;padding:14px;margin-top:2px}
+.list.planilha .show-more{margin-top:10px}
+.drawer .menu-section-panel>.btn.primary{width:100%;margin-top:12px}

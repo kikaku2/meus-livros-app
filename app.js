@@ -437,13 +437,20 @@ function replaceBooks(incomingRaw){
 }
 /* Busca interna por tokens: "machado casmurro" acha Dom Casmurro;
    inclui ISBN (só dígitos), editora e ano. */
+const searchHayCache = new WeakMap();
 function bookMatchesSearch(book, query){
   const tokens = normalize(query).split(/\s+/).filter(Boolean);
   if (!tokens.length) return true;
-  const hay = normalize([book.title, book.author, book.comment, book.publisher,
-    book.year || '', book.series || '', book.location || '', book.loanTo || '',
-    FORMATS[book.format] || '', ...(book.genres || []), ...(book.tags || []),
-    ...(book.quotes || []).map(q => q.text)].join(' '));
+  /* v2.4: o texto pesquisável de cada livro é montado uma vez e
+     reaproveitado (objeto novo a cada gravação invalida sozinho) */
+  let hay = searchHayCache.get(book);
+  if (hay == null){
+    hay = normalize([book.title, book.author, book.comment, book.publisher,
+      book.year || '', book.series || '', book.location || '', book.loanTo || '',
+      FORMATS[book.format] || '', ...(book.genres || []), ...(book.tags || []),
+      ...(book.quotes || []).map(q => q.text)].join(' '));
+    searchHayCache.set(book, hay);
+  }
   const isbnDigits = normalizeIsbn(book.isbn);
   return tokens.every(t => hay.includes(t) ||
     (isbnDigits && isbnDigits.includes(t.replace(/[^0-9x]/g, '')) && /\d/.test(t)));
@@ -463,21 +470,25 @@ function backupReminderDue(lastBackupAt, snoozeUntil, bookCount, now){
   return t - new Date(lastBackupAt).getTime() > 30 * 24 * 3600 * 1000;
 }
 function sortBooks(books, mode){
-  const arr = [...books];
-  const byTitle = (a,b) => normalize(a.title).localeCompare(normalize(b.title));
+  /* v2.4: chaves normalizadas calculadas uma vez por livro, não a
+     cada comparação (acervo grande ordena sem travar) */
+  const deco = books.map(b => ({ b,
+    title: normalize(b.title), author: normalize(b.author),
+    series: normalize(b.series || '\uffff') }));
+  const byTitle = (x,y) => x.title.localeCompare(y.title);
   switch(mode){
-    case 'titulo': arr.sort(byTitle); break;
-    case 'autor': arr.sort((a,b) => normalize(a.author).localeCompare(normalize(b.author)) || byTitle(a,b)); break;
-    case 'nota': arr.sort((a,b) => (b.rating ?? -1) - (a.rating ?? -1) || byTitle(a,b)); break;
-    case 'paginas': arr.sort((a,b) => (b.pages || 0) - (a.pages || 0) || byTitle(a,b)); break;
-    case 'data': arr.sort((a,b) => String(b.finishedDate||'').localeCompare(String(a.finishedDate||'')) || byTitle(a,b)); break;
-    case 'fila': arr.sort((a,b) => (a.queuePos ?? 1e9) - (b.queuePos ?? 1e9) ||
-      String(a.createdAt||'').localeCompare(String(b.createdAt||'')) || byTitle(a,b)); break;
-    case 'serie': arr.sort((a,b) => normalize(a.series||'\uffff').localeCompare(normalize(b.series||'\uffff')) ||
-      (a.seriesVolume ?? 1e9) - (b.seriesVolume ?? 1e9) || byTitle(a,b)); break;
-    default: arr.sort((a,b) => String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||'')));
+    case 'titulo': deco.sort(byTitle); break;
+    case 'autor': deco.sort((x,y) => x.author.localeCompare(y.author) || byTitle(x,y)); break;
+    case 'nota': deco.sort((x,y) => (y.b.rating ?? -1) - (x.b.rating ?? -1) || byTitle(x,y)); break;
+    case 'paginas': deco.sort((x,y) => (y.b.pages || 0) - (x.b.pages || 0) || byTitle(x,y)); break;
+    case 'data': deco.sort((x,y) => String(y.b.finishedDate||'').localeCompare(String(x.b.finishedDate||'')) || byTitle(x,y)); break;
+    case 'fila': deco.sort((x,y) => (x.b.queuePos ?? 1e9) - (y.b.queuePos ?? 1e9) ||
+      String(x.b.createdAt||'').localeCompare(String(y.b.createdAt||'')) || byTitle(x,y)); break;
+    case 'serie': deco.sort((x,y) => x.series.localeCompare(y.series) ||
+      (x.b.seriesVolume ?? 1e9) - (y.b.seriesVolume ?? 1e9) || byTitle(x,y)); break;
+    default: deco.sort((x,y) => String(y.b.updatedAt||y.b.createdAt||'').localeCompare(String(x.b.updatedAt||x.b.createdAt||'')));
   }
-  return arr;
+  return deco.map(x => x.b);
 }
 const SUBJECT_MAP = [
   [/fantasy|fantasia/i,'Fantasia'], [/science fiction|ficção científica/i,'Ficção científica'],
@@ -942,6 +953,111 @@ function heroEstimateDays(book, pagesPerDay){
   return Math.max(1, Math.ceil((total - cur) / pagesPerDay));
 }
 
+
+/* ---------- v2.4: snapshots, backup automático, diagnóstico, paginação ---------- */
+const APP_VERSION = '2.4';
+const SNAPSHOT_MAX = 3;
+const LIST_PAGE_SIZE = 60;
+/* Impressão digital barata do acervo p/ saber se mudou desde o
+   último snapshot (não é criptografia, é só detecção de mudança). */
+function booksFingerprint(books){
+  const s = JSON.stringify(books || []);
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return s.length + ':' + h.toString(36);
+}
+function sanitizeSnapshots(list){
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const x of list){
+    if (!x || !Array.isArray(x.books)) continue;
+    const at = typeof x.at === 'string' && !isNaN(Date.parse(x.at)) ? x.at : '';
+    if (!at) continue;
+    out.push({ id: /^[A-Za-z0-9_-]{1,64}$/.test(String(x.id||'')) ? String(x.id)
+                 : 'snap-' + Date.parse(at),
+               at, fingerprint: String(x.fingerprint || ''),
+               goal: x.goal && typeof x.goal === 'object'
+                 ? { books: parseIntOrNull(x.goal.books),
+                     pages: parseIntOrNull(x.goal.pages) } : {},
+               books: x.books });
+  }
+  return out.sort((a,b) => b.at.localeCompare(a.at)).slice(0, SNAPSHOT_MAX);
+}
+/* Rotação: novo snapshot entra na frente, duplicado (mesma
+   impressão) não entra, teto de 3, mais antigo sai. */
+function rotateSnapshots(existing, candidate, max){
+  const cap = parseIntOrNull(max) || SNAPSHOT_MAX;
+  const cur = sanitizeSnapshots(existing);
+  if (!candidate || !Array.isArray(candidate.books) || !candidate.books.length)
+    return cur.slice(0, cap);
+  const fp = candidate.fingerprint || booksFingerprint(candidate.books);
+  if (cur.some(s => s.fingerprint && s.fingerprint === fp))
+    return cur.slice(0, cap);
+  const snap = { id: candidate.id || ('snap-' + Date.now()),
+    at: candidate.at || new Date().toISOString(), fingerprint: fp,
+    goal: candidate.goal || {}, books: candidate.books };
+  return sanitizeSnapshots([snap, ...cur]).slice(0, cap);
+}
+/* Snapshot ao abrir: acervo não vazio, mudou desde o último e o
+   último tem >24h (ou não existe). */
+function snapshotDue(snapshots, books, now){
+  if (!books || !books.length) return false;
+  const cur = sanitizeSnapshots(snapshots);
+  if (!cur.length) return true;
+  const t = now ? new Date(now).getTime() : Date.now();
+  if (t - Date.parse(cur[0].at) <= 24 * 3600 * 1000) return false;
+  return cur[0].fingerprint !== booksFingerprint(books);
+}
+/* Backup automático semanal (Android): vence 7 dias depois do
+   último backup (automático ou manual). */
+function autoBackupDue(opts){
+  const o = opts || {};
+  if (o.enabled === false || !o.bookCount) return false;
+  const t = o.now ? new Date(o.now).getTime() : Date.now();
+  const last = Math.max(Date.parse(o.lastAutoBackupAt || '') || 0,
+                        Date.parse(o.lastBackupAt || '') || 0);
+  if (!last) return true;
+  return t - last >= 7 * 24 * 3600 * 1000;
+}
+function pageSlice(items, limit){
+  const arr = items || [];
+  const n = Math.max(1, parseIntOrNull(limit) || LIST_PAGE_SIZE);
+  return { items: arr.slice(0, n), total: arr.length,
+           shown: Math.min(n, arr.length), hasMore: arr.length > n,
+           remaining: Math.max(0, arr.length - n) };
+}
+/* Plataforma genérica p/ diagnóstico: sem modelo, sem dados pessoais. */
+function genericPlatform(userAgent, isAndroidApp){
+  if (isAndroidApp) return 'Android (app)';
+  const ua = String(userAgent || '');
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'iPhone/iPad (Safari/PWA)';
+  if (/Android/i.test(ua)) return 'Android (navegador)';
+  return 'Computador (navegador)';
+}
+/* Texto do diagnóstico p/ colar e mandar: só contagens e estados,
+   NUNCA títulos, autores ou qualquer dado do acervo. */
+function diagnosticText(info){
+  const i = info || {};
+  const yn = v => v == null ? 'não sei' : (v ? 'sim' : 'não');
+  const lines = [
+    'Meus Livros — diagnóstico',
+    'Versão: ' + (i.version || APP_VERSION),
+    'Aparelho: ' + (i.platform || 'não sei'),
+    'Livros: ' + (parseIntOrNull(i.bookCount) ?? 0),
+    'Último backup: ' + (i.lastBackupAt
+      ? String(i.lastBackupAt).slice(0, 10).split('-').reverse().join('/')
+      : 'nunca'),
+    'Backup automático: ' + (i.autoBackup || 'não sei'),
+    'Cópias internas (snapshots): ' + (parseIntOrNull(i.snapshotCount) ?? 0),
+    'Armazenamento persistente: ' + yn(i.persisted),
+    'Aberto como app instalado: ' + yn(i.standalone),
+    'Sessão de leitura em andamento: ' + yn(i.sessionActive),
+    'Checklist do teste: ' + (parseIntOrNull(i.checklistDone) ?? 0) +
+      '/' + (parseIntOrNull(i.checklistTotal) ?? 0)
+  ];
+  return lines.join('\n');
+}
+
 if (typeof module !== 'undefined' && module.exports){
   module.exports = { normalize, normalizeIsbn, isbnCanonical, parseRating, fmtRating,
     progressPct, dedupeKey, titleAuthorKey, sanitizeBook, normalizeStatus,
@@ -957,7 +1073,9 @@ if (typeof module !== 'undefined' && module.exports){
     homeShelves, heroEstimateDays, sanitizeQuotes, sanitizeSessions,
     sanitizeActiveSession, sessionElapsedSeconds, fmtDuration,
     fmtReadingTime, sessionSummary, readingTimeStats, estimateHoursLeft,
-    allQuotes };
+    allQuotes, APP_VERSION, SNAPSHOT_MAX, LIST_PAGE_SIZE,
+    booksFingerprint, sanitizeSnapshots, rotateSnapshots, snapshotDue,
+    autoBackupDue, pageSlice, genericPlatform, diagnosticText };
 }
 
 /* ---------- app (navegador / WebView) ---------- */
@@ -967,7 +1085,9 @@ const state = {
   books: [], screen: 'home', tab: 'lido', view: 'capas', theme: 'classica', sort: 'recentes',
   search: '', genre: '', tag: '', favOnly: false, goal: {}, editingId: null, formStatus: 'lido', formGenres: [], formOlKey: '',
   formCoverData: '', formCoverUrl: '', formCandidateGenres: [],
-  storageBlocked: false, lastBackupAt: '', backupSnoozeUntil: ''
+  storageBlocked: false, lastBackupAt: '', backupSnoozeUntil: '',
+  autoBackupEnabled: true, lastAutoBackupAt: '', snapshots: [],
+  diagChecklist: {}, listLimit: LIST_PAGE_SIZE
 };
 
 /* armazenamento: IndexedDB com fallback localStorage.
@@ -1041,7 +1161,10 @@ async function persistBooks(){
 async function persistSettings(){
   return store.set('settings', { theme: state.theme, view: state.view,
     sort: state.sort, tab: state.tab, lastBackupAt: state.lastBackupAt,
-    backupSnoozeUntil: state.backupSnoozeUntil, goal: state.goal });
+    backupSnoozeUntil: state.backupSnoozeUntil, goal: state.goal,
+    autoBackupEnabled: state.autoBackupEnabled,
+    lastAutoBackupAt: state.lastAutoBackupAt,
+    diagChecklist: state.diagChecklist });
 }
 async function persist(){ const ok = await persistBooks(); await persistSettings(); return ok; }
 /* Troca o acervo e grava; se a gravação falhar, volta ao anterior
@@ -1189,7 +1312,7 @@ function gotoShelf(where){
   if (where === 'favoritos'){ state.favOnly = true; state.sort = 'nota'; }
   else if (where === 'top'){ state.tab = 'lido'; state.screen = 'list'; state.sort = 'nota'; }
   else state.tab = where;
-  state.screen = 'list';
+  state.screen = 'list'; state.listLimit = LIST_PAGE_SIZE;
   render(); persistSettings();
   window.scrollTo(0, 0);
 }
@@ -1235,7 +1358,7 @@ function render(){
   $('genre-chips').innerHTML = chips.join('');
   $('genre-chips').scrollLeft = chipsScroll;
   for (const chip of $('genre-chips').children)
-    chip.onclick = () => { state.genre = chip.dataset.genre; render(); };
+    chip.onclick = () => { state.genre = chip.dataset.genre; state.listLimit = LIST_PAGE_SIZE; render(); };
   const tagCounts = new Map();
   for (const b of state.books) if (b.status === state.tab)
     for (const t of b.tags || []) tagCounts.set(t, (tagCounts.get(t)||0)+1);
@@ -1249,8 +1372,8 @@ function render(){
     : '';
   for (const chip of $('tag-chips').children)
     chip.onclick = chip.id === 'fav-chip'
-      ? () => { state.favOnly = false; render(); }
-      : () => { state.tag = chip.dataset.tag; render(); };
+      ? () => { state.favOnly = false; state.listLimit = LIST_PAGE_SIZE; render(); }
+      : () => { state.tag = chip.dataset.tag; state.listLimit = LIST_PAGE_SIZE; render(); };
 
   const banner = $('backup-banner');
   if (banner) banner.hidden = state.storageBlocked ||
@@ -1280,14 +1403,20 @@ function render(){
     list.innerHTML = '';
     return;
   }
+  /* v2.4: renderiza em levas (60) — acervo de 1.000 não trava a
+     abertura da aba; "Mostrar mais" amplia sem perder a rolagem */
+  const page = pageSlice(books, state.listLimit);
+  const shownBooks = page.items;
+  const moreHtml = page.hasMore
+    ? `<button class="btn show-more" id="btn-show-more">Mostrar mais (${page.remaining} restante(s) de ${page.total})</button>` : '';
   if (state.view === 'planilha'){
     list.innerHTML = `<div class="table-head"><span></span><span>Título · autor</span><span style="text-align:right">${(state.tab==='lendo'||state.tab==='pausado'||state.tab==='abandonei')?'Progresso':state.tab==='quero'?'Gêneros':'Nota'}</span><span style="text-align:right">Páginas</span></div>` +
-      books.map(b => `<button class="row-line" data-id="${esc(b.id)}">${coverHtml(b,false)}
+      shownBooks.map(b => `<button class="row-line" data-id="${esc(b.id)}">${coverHtml(b,false)}
         <span><span class="row-title">${b.favorite ? '★ ' : ''}${esc(b.title)}</span><br><span class="row-sub">${esc(b.author)}${b.genres?.length ? ' · ' + esc(b.genres.join(', ')) : ''}</span></span>
         <span class="row-num">${['lendo','pausado','abandonei'].includes(b.status) ? (progressPct(b) != null ? progressPct(b)+'%' : '—') : b.status === 'quero' ? esc((b.genres||[]).join(', ') || '—') : fmtRating(b.rating)}</span>
-        <span class="row-pages">${b.pages || '—'}</span></button>`).join('');
+        <span class="row-pages">${b.pages || '—'}</span></button>`).join('') + moreHtml;
   } else {
-    list.innerHTML = books.map(b => {
+    list.innerHTML = shownBooks.map(b => {
       const pct = ['lendo','pausado'].includes(b.status) ? progressPct(b) : null;
       return `<button class="card" data-id="${esc(b.id)}">${coverHtml(b, true)}
         <div class="card-title">${esc(b.title)}</div>
@@ -1295,10 +1424,14 @@ function render(){
         ${state.view === 'capas' ? `<div class="card-meta">${metaLine(b)}</div>` : ''}
         ${pct != null ? `<div class="mini-progress"><div style="width:${pct}%"></div></div>` : ''}
       </button>`;
-    }).join('');
+    }).join('') + moreHtml;
   }
   for (const el of list.querySelectorAll('[data-id]'))
     el.onclick = () => openDetail(el.dataset.id);
+  const moreBtn = $('btn-show-more');
+  if (moreBtn) moreBtn.onclick = () => {
+    state.listLimit += LIST_PAGE_SIZE; render();
+  };
 }
 const sheetStack = [];
 function openSheet(id){
@@ -2398,8 +2531,9 @@ function renderStats(){
     </div>
     ${goalHtml}
     ${best ? `<p class="hint">Maior nota: <strong>${esc(best.title)}</strong> (${fmtRating(best.rating)})</p>` : ''}
-    ${lent.length ? `<h3>Emprestados (${lent.length})</h3>` + lent.map(b =>
-      `<div class="bar-row"><span>${esc(b.title)}</span><span>${esc(b.loanTo)}${b.loanSince ? ' desde ' + fmtDate(b.loanSince) : ''}</span><span></span></div>`).join('') : ''}
+    ${lent.length ? `<h3>Emprestados (${lent.length})</h3>` + lent.slice(0, 20).map(b =>
+      `<div class="bar-row"><span>${esc(b.title)}</span><span>${esc(b.loanTo)}${b.loanSince ? ' desde ' + fmtDate(b.loanSince) : ''}</span><span></span></div>`).join('') +
+      (lent.length > 20 ? `<p class="hint">…e mais ${lent.length - 20} emprestado(s).</p>` : '') : ''}
     <h3>Livros terminados por mês em ${year}</h3>
     <div class="month-chart">${months.map((n, i) =>
       `<div class="m"><span class="mv">${n || ''}</span><div class="bar" style="height:${Math.max(2, Math.round(n / maxMonth * 62))}px"></div><span class="ml">${monthNames[i]}</span></div>`).join('')}</div>
@@ -2443,14 +2577,193 @@ $('btn-export').onclick = async () => {
   await markBackupDone();
   toast('Backup exportado.');
 };
-async function markBackupDone(){
+async function markBackupDone(auto){
   state.lastBackupAt = new Date().toISOString();
+  if (auto) state.lastAutoBackupAt = state.lastBackupAt;
   state.backupSnoozeUntil = '';
   const sub = $('drawer-last-backup');
   if (sub) sub.textContent =
     'Último backup em ' + fmtDate(state.lastBackupAt.slice(0, 10));
   await persistSettings();
+  renderBackupExtras();
   render();
+}
+
+/* ---------- v2.4: snapshots internos + backup automático ---------- */
+async function persistSnapshots(){
+  return store.set('snapshots', state.snapshots);
+}
+async function maybeCreateSnapshot(force){
+  if (state.storageBlocked || !state.books.length) return false;
+  if (!force && !snapshotDue(state.snapshots, state.books)) return false;
+  const before = state.snapshots;
+  state.snapshots = rotateSnapshots(state.snapshots, {
+    at: new Date().toISOString(),
+    goal: { ...state.goal },
+    books: JSON.parse(JSON.stringify(state.books))
+  });
+  if (state.snapshots === before || !state.snapshots.length) return false;
+  const ok = await persistSnapshots();
+  if (!ok) state.snapshots = before;
+  return ok;
+}
+function isAndroidApp(){
+  return !!(window.AndroidBridge && AndroidBridge.saveFile);
+}
+async function maybeAutoBackup(){
+  if (!isAndroidApp() || !AndroidBridge.saveAutoBackup) return;
+  if (!autoBackupDue({ enabled: state.autoBackupEnabled,
+        lastAutoBackupAt: state.lastAutoBackupAt,
+        lastBackupAt: state.lastBackupAt,
+        bookCount: state.books.length })) return;
+  const name = 'meus-livros-backup-' + localDateStr() + '.json';
+  let ok = false;
+  try { ok = !!AndroidBridge.saveAutoBackup(name, backupJson()); }
+  catch(e){ ok = false; }
+  if (ok){
+    await markBackupDone(true);
+    toast('💾 Backup automático salvo em Downloads/MeusLivros.');
+  } else {
+    toast('Não consegui salvar o backup automático em Downloads. O manual continua no menu ☰.');
+  }
+}
+function fmtDateTime(iso){
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  const pad = n => String(n).padStart(2, '0');
+  return fmtDate(localDateStr(d)) + ' às ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function renderBackupExtras(){
+  const box = $('backup-auto');
+  if (!box) return;
+  const android = isAndroidApp();
+  box.innerHTML = android ? `
+    <label class="field check-field"><input type="checkbox" id="auto-backup-toggle"
+      ${state.autoBackupEnabled ? 'checked' : ''}>
+      Backup automático semanal em Downloads/MeusLivros</label>
+    <p class="hint">${state.lastAutoBackupAt
+      ? 'Último automático em ' + fmtDateTime(state.lastAutoBackupAt) + '.'
+      : 'Ao abrir o app, se fizer 7 dias do último backup, ele salva sozinho.'}</p>`
+  : `<p class="hint">No iPhone o sistema não deixa o app gravar arquivo
+     sozinho: as cópias internas abaixo protegem contra erro recente, e
+     o <strong>Exportar backup</strong> acima é o arquivo pra guardar fora
+     (1 toque, de vez em quando).</p>`;
+  const toggle = $('auto-backup-toggle');
+  if (toggle) toggle.onchange = async () => {
+    state.autoBackupEnabled = toggle.checked;
+    await persistSettings();
+    toast(toggle.checked ? 'Backup automático ligado.' : 'Backup automático desligado.');
+    if (toggle.checked) maybeAutoBackup();
+  };
+  const list = $('snapshot-list');
+  if (!list) return;
+  list.innerHTML = '<h3 class="drawer-h3">Cópias internas automáticas</h3>' +
+    (state.snapshots.length ? state.snapshots.map(s => `
+      <div class="snapshot-row">
+        <span><strong>${fmtDateTime(s.at)}</strong><br>
+        <span class="hint">${s.books.length} livro(s)</span></span>
+        <button class="btn small" data-snap="${esc(s.id)}">Restaurar</button>
+      </div>`).join('')
+    : '<p class="hint">Nenhuma ainda — a primeira é criada ao abrir o app com livros cadastrados.</p>') +
+    '<p class="hint">Até 3 cópias datadas, criadas sozinhas (no máximo 1 por dia, quando algo mudou). Restaurar troca o acervo atual pela cópia — a situação atual vira uma cópia antes, pra dar pra voltar.</p>';
+  for (const btn of list.querySelectorAll('[data-snap]'))
+    btn.onclick = () => restoreSnapshot(btn.dataset.snap);
+}
+async function restoreSnapshot(id){
+  const snap = state.snapshots.find(s => s.id === id);
+  if (!snap) return;
+  if (!confirm(`Restaurar a cópia de ${fmtDateTime(snap.at)} (${snap.books.length} livro(s))?\n\nEla substitui os ${state.books.length} livro(s) atuais. A situação atual vira uma cópia interna antes, pra dar pra voltar.`))
+    return;
+  await maybeCreateSnapshot(true);
+  const result = replaceBooks(snap.books);
+  result.books = renumberQueue(result.books);
+  if (!(await commitBooks(result.books))){
+    toast('Não consegui gravar a restauração — nada mudou.');
+    return;
+  }
+  if (snap.goal && (snap.goal.books || snap.goal.pages)){
+    state.goal = { books: parseIntOrNull(snap.goal.books),
+                   pages: parseIntOrNull(snap.goal.pages) };
+    await persistSettings();
+  }
+  renderBackupExtras();
+  toast('Cópia interna restaurada.');
+}
+
+/* ---------- v2.4: diagnóstico + checklist guiado ---------- */
+const DIAG_CHECKLIST = [
+  ['icon', 'O ícone na Tela de Início é o do livro (não um genérico)? Se for genérico: segure o atalho, apague, abra o endereço no Safari e adicione de novo (Compartilhar → Adicionar à Tela de Início). O acervo não se perde.'],
+  ['open-icon', 'Abrir pelo ícone da Tela de Início (não pelo Safari) e o app abre na biblioteca.'],
+  ['test-book', 'Cadastrar um livro de teste (busca acha capa?) e depois apagar ele.'],
+  ['backup', 'Fazer um backup pelo menu ☰ → Backup e importação → Exportar backup, e guardar o arquivo.'],
+  ['reopen', 'Fechar o app de verdade, reabrir pelo ícone e conferir que os livros continuam lá.']
+];
+let diagInfo = {};
+async function collectDiagnostic(){
+  let persisted = null, usage = null;
+  try {
+    if (navigator.storage && navigator.storage.persisted)
+      persisted = await navigator.storage.persisted();
+    if (navigator.storage && navigator.storage.estimate){
+      const est = await navigator.storage.estimate();
+      if (est && est.usage != null) usage = est.usage;
+    }
+  } catch(e){ /* diagnóstico nunca quebra o app */ }
+  const standalone = (window.matchMedia &&
+      window.matchMedia('(display-mode: standalone)').matches) ||
+    navigator.standalone === true || isAndroidApp();
+  diagInfo = {
+    version: APP_VERSION,
+    platform: genericPlatform(navigator.userAgent, isAndroidApp()),
+    bookCount: state.books.length,
+    lastBackupAt: state.lastBackupAt,
+    autoBackup: isAndroidApp()
+      ? (state.autoBackupEnabled ? 'ligado (semanal em Downloads)' : 'desligado')
+      : 'cópias internas + exportação manual (limite do iOS)',
+    snapshotCount: state.snapshots.length,
+    persisted, standalone,
+    sessionActive: !!activeSession,
+    checklistDone: DIAG_CHECKLIST.filter(([id]) => state.diagChecklist[id]).length,
+    checklistTotal: DIAG_CHECKLIST.length,
+    usage
+  };
+  return diagInfo;
+}
+async function renderDiagnostic(){
+  const box = $('diag-content');
+  if (!box) return;
+  const i = await collectDiagnostic();
+  const yn = v => v == null ? 'não sei' : (v ? 'sim' : 'não');
+  const rows = [
+    ['Versão do app', 'v' + i.version],
+    ['Aparelho', i.platform],
+    ['Livros neste aparelho', String(i.bookCount)],
+    ['Último backup', i.lastBackupAt ? fmtDateTime(i.lastBackupAt) : 'nunca'],
+    ['Backup automático', i.autoBackup],
+    ['Cópias internas', String(i.snapshotCount) +
+      (state.snapshots[0] ? ' (última: ' + fmtDateTime(state.snapshots[0].at) + ')' : '')],
+    ['Armazenamento persistente', yn(i.persisted) +
+      (i.usage != null ? ' · usando ~' + Math.max(1, Math.round(i.usage / 1024)) + ' KB' : '')],
+    ['Aberto como app instalado', yn(i.standalone)],
+    ['Sessão de leitura em andamento', i.sessionActive
+      ? 'sim · ' + fmtDuration(sessionElapsedSeconds(activeSession)) : 'não']
+  ];
+  box.innerHTML = rows.map(([k,v]) =>
+    `<div class="diag-row"><span>${k}</span><strong>${esc(v)}</strong></div>`).join('') +
+    '<h3 class="drawer-h3">Teste guiado (principalmente no iPhone)</h3>' +
+    DIAG_CHECKLIST.map(([id, label]) => `
+      <label class="field check-field diag-check">
+        <input type="checkbox" data-diag="${id}" ${state.diagChecklist[id] ? 'checked' : ''}>
+        <span>${label}</span>
+      </label>`).join('') +
+    `<p class="hint">${i.checklistDone}/${i.checklistTotal} itens conferidos. ` +
+    'O botão abaixo copia um resuminho (versão, contagens e estados — sem títulos nem dados pessoais) pra mandar pra quem cuida do app.</p>';
+  for (const el of box.querySelectorAll('[data-diag]'))
+    el.onchange = async () => {
+      state.diagChecklist[el.dataset.diag] = el.checked;
+      await persistSettings();
+      renderDiagnostic();
+    };
 }
 window.__onSaveResult = ok => {
   if (ok){ markBackupDone(); toast('Backup salvo.'); }
@@ -2475,6 +2788,7 @@ async function handleImportFile(file, mode){
         !confirm('Este backup é de uma versão mais nova do app; alguns campos podem não entrar. Continuar?'))
       return;
     if (mode === 'replace'){
+      await maybeCreateSnapshot(true); /* desfazer possível via cópia interna */
       const valid = list.filter(x => x && String(x.title || x.name || '').trim()).length;
       if (!confirm(`Substituir TODOS os ${state.books.length} livro(s) atuais pelos ${valid} do arquivo?\n\nO que está só neste aparelho e não está no arquivo será apagado.`))
         return;
@@ -2575,11 +2889,13 @@ for (const btn of $('tabs').children) btn.onclick = () => {
     state.screen = 'list'; state.tab = btn.dataset.tab;
     state.genre = ''; state.tag = ''; state.favOnly = false;
   }
+  state.listLimit = LIST_PAGE_SIZE;
   render(); persistSettings();
   window.scrollTo(0, 0);
 };
 for (const btn of $('view-seg').children) btn.onclick = () => {
-  state.view = btn.dataset.view; render(); persistSettings();
+  state.view = btn.dataset.view; state.listLimit = LIST_PAGE_SIZE;
+  render(); persistSettings();
 };
 for (const btn of $('theme-seg').children) btn.onclick = () => {
   state.theme = btn.dataset.themeVal; render(); persistSettings();
@@ -2642,13 +2958,32 @@ function openDrawer(expandBackup = false){
     ? 'Último backup em ' + fmtDate(state.lastBackupAt.slice(0, 10))
     : 'Nenhum backup exportado ainda';
   renderDrawerQuotes();
+  renderBackupExtras();
+  renderDiagnostic();
   setMenuSection('quotes', false, false);
   setMenuSection('backup', expandBackup, false);
+  setMenuSection('diag', false, false);
   openSheet('drawer-backdrop');
 }
 $('btn-menu').onclick = () => openDrawer();
 $('btn-menu-stats').onclick = () => {
   closeSheet('drawer-backdrop'); renderStats(); openSheet('stats-backdrop');
+};
+$('btn-copy-diag').onclick = async () => {
+  const text = diagnosticText(await collectDiagnostic());
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Diagnóstico copiado — é só colar e mandar.');
+  } catch(e){
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch(err){ ok = false; }
+    ta.remove();
+    toast(ok ? 'Diagnóstico copiado — é só colar e mandar.'
+             : 'Não consegui copiar neste aparelho.');
+  }
 };
 $('fab').onclick = () => openForm(null);
 let searchTimer = null;
@@ -2656,6 +2991,7 @@ $('search').addEventListener('input', e => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     state.search = e.target.value;
+    state.listLimit = LIST_PAGE_SIZE;
     if (state.search.trim()) state.screen = 'list';
     render();
   }, 150);
@@ -2666,7 +3002,7 @@ $('btn-banner-snooze').onclick = async () => {
   $('backup-banner').hidden = true; /* some na hora, sem esperar gravar */
   await persistSettings(); render();
 };
-$('sort').addEventListener('change', e => { state.sort = e.target.value; render(); persistSettings(); });
+$('sort').addEventListener('change', e => { state.sort = e.target.value; state.listLimit = LIST_PAGE_SIZE; render(); persistSettings(); });
 
 /* ---------- roleta ---------- */
 let rouletteCurrent = null;
@@ -2777,7 +3113,15 @@ $('btn-roulette-start').onclick = async () => {
       pages: parseIntOrNull(settings.goal.pages) };
     if (settings.lastBackupAt) state.lastBackupAt = settings.lastBackupAt;
     if (settings.backupSnoozeUntil) state.backupSnoozeUntil = settings.backupSnoozeUntil;
+    if (typeof settings.autoBackupEnabled === 'boolean')
+      state.autoBackupEnabled = settings.autoBackupEnabled;
+    if (settings.lastAutoBackupAt) state.lastAutoBackupAt = settings.lastAutoBackupAt;
+    if (settings.diagChecklist && typeof settings.diagChecklist === 'object')
+      state.diagChecklist = settings.diagChecklist;
   }
+  const snapRes = await store.get('snapshots');
+  state.snapshots = sanitizeSnapshots(
+    (snapRes.ok && snapRes.value) || store.getLocal('snapshots'));
   /* sessão de leitura em andamento sobrevive a fechar o app */
   const sessionRes = await store.get('activeSession');
   activeSession = sanitizeActiveSession(
@@ -2787,6 +3131,9 @@ $('btn-roulette-start').onclick = async () => {
     await persistActiveSession();
   }
   render();
+  /* v2.4: cópia interna do dia + backup automático semanal (Android) */
+  maybeCreateSnapshot(false);
+  maybeAutoBackup();
   if (activeSession)
     toast(`Sessão de leitura em andamento: “${sessionBook().title}” · ${fmtDuration(sessionElapsedSeconds(activeSession))}. Toque em Retomar. ⏱`);
   /* pede ao navegador (principalmente iOS) para não limpar os dados */
