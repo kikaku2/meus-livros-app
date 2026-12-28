@@ -4,8 +4,11 @@
    Internet só na busca de capa/dados (Open Library, sem conta/chave). */
 
 const GENRE_PRESETS = ['Romance','Fantasia','Ficção científica','Distopia','Terror','Suspense','Mistério','Drama','Comédia','Aventura','Clássico','Biografia','História','Filosofia','Psicologia','Autoajuda','Negócios','Ciência','Poesia','Contos','Young Adult','HQ/Mangá','Religião','Infantil','Não ficção'];
-const STATUS = { lido:'Lido', lendo:'Lendo', quero:'Quero ler' };
-const STATUS_RANK = { quero:0, lendo:1, lido:2 };
+const STATUS = { lido:'Lido', lendo:'Lendo', quero:'Quero ler', pausado:'Pausado', abandonei:'Abandonei' };
+/* ordem p/ merge: situação só avança; abandonei vale como lendo
+   (não é rebaixado por quero, nem apaga um lido). */
+const STATUS_RANK = { quero:0, pausado:1, lendo:2, abandonei:2, lido:3 };
+const FORMATS = { fisico:'Físico', ebook:'Ebook', audiobook:'Audiobook' };
 
 /* ---------- lógica pura (testável em Node) ---------- */
 function normalize(s){
@@ -88,6 +91,51 @@ function titleAuthorKey(book){
   if (!normalize(book.author)) return '';
   return 'ta:' + normalize(book.title) + '|' + normalize(book.author);
 }
+function sanitizeTags(t){
+  let arr = [];
+  if (Array.isArray(t)) arr = t;
+  else if (typeof t === 'string') arr = t.split(/[,;]/);
+  const out = [], seen = new Set();
+  for (const item of arr){
+    const clean = String(item || '').trim().replace(/^#+/, '').slice(0, 60);
+    if (!clean) continue;
+    const key = normalize(clean);
+    if (!seen.has(key) && out.length < 20){ seen.add(key); out.push(clean); }
+  }
+  return out;
+}
+function sanitizeReadings(r){
+  if (!Array.isArray(r)) return [];
+  const out = [];
+  for (const x of r.slice(0, 50)){
+    if (!x || typeof x !== 'object') continue;
+    const started = isValidDateStr(x.started) ? x.started : '';
+    const finished = isValidDateStr(x.finished) ? x.finished : '';
+    if (!started && !finished) continue;
+    out.push({ started, finished });
+  }
+  return out;
+}
+function sanitizeLog(l){
+  if (!Array.isArray(l)) return [];
+  const byDate = new Map();
+  for (const x of l.slice(0, 2000)){
+    if (!x || !isValidDateStr(x.date)) continue;
+    const page = parseIntOrNull(x.page);
+    const delta = Math.max(0, Math.min(100000, Math.trunc(Number(x.delta) || 0)));
+    if (!page && !delta) continue;
+    const cur = byDate.get(x.date) || { date: x.date, page: 0, delta: 0 };
+    cur.page = Math.max(cur.page, page || 0);
+    cur.delta += delta;
+    byDate.set(x.date, cur);
+  }
+  return [...byDate.values()].sort((a,b) => a.date.localeCompare(b.date)).slice(-730);
+}
+function parseVolume(v){
+  if (v === null || v === undefined || v === '') return null;
+  const n = typeof v === 'number' ? v : parseFloat(String(v).replace(',', '.'));
+  return isFinite(n) && n > 0 && n <= 10000 ? Math.round(n * 10) / 10 : null;
+}
 function sanitizeBook(raw, now, issues){
   const warn = code => { if (issues) issues.push(code); };
   if (!raw || !String(raw.title || raw.name || '').trim()) return null;
@@ -103,6 +151,10 @@ function sanitizeBook(raw, now, issues){
       raw.rating !== '' && rating === null) warn('rating');
   const finished = status === 'lido' && raw.finishedDate ? String(raw.finishedDate) : '';
   if (finished && !isValidDateStr(finished)) warn('date');
+  const started = status !== 'quero' && raw.startedDate ? String(raw.startedDate) : '';
+  if (started && !isValidDateStr(started)) warn('date');
+  const loanSince = raw.loanSince ? String(raw.loanSince) : '';
+  if (loanSince && !isValidDateStr(loanSince)) warn('date');
   const coverUrl = validCoverUrl(raw.coverUrl);
   if (raw.coverUrl && !coverUrl) warn('cover');
   const coverData = validCoverData(raw.coverData);
@@ -117,8 +169,23 @@ function sanitizeBook(raw, now, issues){
     rating,
     genres: sanitizeGenres(raw.genres),
     pages: parseIntOrNull(raw.pages),
-    currentPage: status === 'lendo' ? parseIntOrNull(raw.currentPage) : null,
+    currentPage: ['lendo','pausado','abandonei'].includes(status)
+      ? parseIntOrNull(raw.currentPage) : null,
+    startedDate: started && isValidDateStr(started) ? started : '',
     finishedDate: finished && isValidDateStr(finished) ? finished : '',
+    readings: sanitizeReadings(raw.readings),
+    readingLog: sanitizeLog(raw.readingLog),
+    queuePos: status === 'quero' ? parseIntOrNull(raw.queuePos) : null,
+    tags: sanitizeTags(raw.tags),
+    series: String(raw.series || '').trim().slice(0, 200),
+    seriesVolume: parseVolume(raw.seriesVolume),
+    format: FORMATS[normalize(raw.format)] ? normalize(raw.format) : '',
+    owned: raw.owned === true ? true : raw.owned === false ? false : null,
+    location: String(raw.location || '').trim().slice(0, 200),
+    loanTo: String(raw.loanTo || '').trim().slice(0, 200),
+    loanSince: loanSince && isValidDateStr(loanSince) ? loanSince : '',
+    synopsis: String(raw.synopsis || '').replace(/\s+/g, ' ').trim().slice(0, 8000),
+    olKey: /^\/works\/OL\d+W$/.test(String(raw.olKey || '')) ? String(raw.olKey) : '',
     comment: String(raw.comment || '').trim().slice(0, 5000),
     publisher: String(raw.publisher || '').trim().slice(0, 200),
     year: year && year <= 2100 ? year : null,
@@ -134,8 +201,10 @@ function sanitizeBook(raw, now, issues){
 function normalizeStatus(s){
   const n = normalize(s);
   if (['lido','lidos','read','finished','terminado'].includes(n)) return 'lido';
-  if (['lendo','reading','em leitura'].includes(n)) return 'lendo';
-  if (['quero','quero ler','wishlist','want'].includes(n)) return 'quero';
+  if (['lendo','reading','currently-reading','currently reading','em leitura'].includes(n)) return 'lendo';
+  if (['quero','quero ler','wishlist','want','to-read','to read'].includes(n)) return 'quero';
+  if (['pausado','pausa','paused','on-hold','on hold'].includes(n)) return 'pausado';
+  if (['abandonei','abandonado','did-not-finish','did not finish','dnf','dropped'].includes(n)) return 'abandonei';
   return null;
 }
 function sanitizeGenres(g){
@@ -156,7 +225,8 @@ function sanitizeGenres(g){
 /* Junta importados sem duplicar: preenche vazios, nunca apaga
    nota/comentário existentes, situação só avança. */
 function mergeBooks(existing, incomingRaw){
-  const books = existing.map(b => ({...b, genres:[...(b.genres||[])]}));
+  const books = existing.map(b => ({...b, genres:[...(b.genres||[])], tags:[...(b.tags||[])],
+    readings:[...(b.readings||[])], readingLog:[...(b.readingLog||[])]}));
   const byKey = new Map(), byTitleAuthor = new Map(), usedIds = new Set();
   const index = b => {
     const k = dedupeKey(b); if (k) byKey.set(k, b);
@@ -183,7 +253,7 @@ function mergeBooks(existing, incomingRaw){
     if (!found.comment && inc.comment) found.comment = inc.comment;
     if (!found.author && inc.author) found.author = inc.author;
     if (!found.pages && inc.pages) found.pages = inc.pages;
-    if (found.currentPage == null && inc.currentPage != null && found.status === 'lendo') found.currentPage = inc.currentPage;
+    if (found.currentPage == null && inc.currentPage != null && ['lendo','pausado','abandonei'].includes(found.status)) found.currentPage = inc.currentPage;
     if (!found.finishedDate && inc.finishedDate && found.status === 'lido') found.finishedDate = inc.finishedDate;
     if (!found.publisher && inc.publisher) found.publisher = inc.publisher;
     if (!found.year && inc.year) found.year = inc.year;
@@ -191,8 +261,19 @@ function mergeBooks(existing, incomingRaw){
     if (!found.coverData && inc.coverData) found.coverData = inc.coverData;
     if (!found.coverUrl && inc.coverUrl) found.coverUrl = inc.coverUrl;
     for (const g of inc.genres) if (!found.genres.some(x => normalize(x) === normalize(g))) found.genres.push(g);
-    if (found.status !== 'lendo') found.currentPage = null;
-    if (found.status === 'quero'){ found.rating = null; found.finishedDate = ''; }
+    for (const t of inc.tags) if (!found.tags.some(x => normalize(x) === normalize(t))) found.tags.push(t);
+    for (const f of ['startedDate','series','format','location','loanTo','loanSince','synopsis','olKey'])
+      if (!found[f] && inc[f]) found[f] = inc[f];
+    if (found.seriesVolume == null && inc.seriesVolume != null) found.seriesVolume = inc.seriesVolume;
+    if (found.owned == null && inc.owned != null) found.owned = inc.owned;
+    if (found.queuePos == null && inc.queuePos != null && found.status === 'quero') found.queuePos = inc.queuePos;
+    const rKey = r => (r.started||'') + '|' + (r.finished||'');
+    for (const r of inc.readings)
+      if (!found.readings.some(x => rKey(x) === rKey(r))) found.readings.push(r);
+    found.readingLog = sanitizeLog([...found.readingLog, ...inc.readingLog]);
+    if (!['lendo','pausado','abandonei'].includes(found.status)) found.currentPage = null;
+    if (found.status === 'quero'){ found.rating = null; found.finishedDate = ''; found.startedDate = ''; }
+    if (found.status !== 'quero') found.queuePos = null;
     found.updatedAt = new Date().toISOString();
     index(found);
   }
@@ -212,7 +293,8 @@ function bookMatchesSearch(book, query){
   const tokens = normalize(query).split(/\s+/).filter(Boolean);
   if (!tokens.length) return true;
   const hay = normalize([book.title, book.author, book.comment, book.publisher,
-    book.year || '', ...(book.genres || [])].join(' '));
+    book.year || '', book.series || '', book.location || '', book.loanTo || '',
+    FORMATS[book.format] || '', ...(book.genres || []), ...(book.tags || [])].join(' '));
   const isbnDigits = normalizeIsbn(book.isbn);
   return tokens.every(t => hay.includes(t) ||
     (isbnDigits && isbnDigits.includes(t.replace(/[^0-9x]/g, '')) && /\d/.test(t)));
@@ -235,6 +317,10 @@ function sortBooks(books, mode){
     case 'nota': arr.sort((a,b) => (b.rating ?? -1) - (a.rating ?? -1) || byTitle(a,b)); break;
     case 'paginas': arr.sort((a,b) => (b.pages || 0) - (a.pages || 0) || byTitle(a,b)); break;
     case 'data': arr.sort((a,b) => String(b.finishedDate||'').localeCompare(String(a.finishedDate||'')) || byTitle(a,b)); break;
+    case 'fila': arr.sort((a,b) => (a.queuePos ?? 1e9) - (b.queuePos ?? 1e9) ||
+      String(a.createdAt||'').localeCompare(String(b.createdAt||'')) || byTitle(a,b)); break;
+    case 'serie': arr.sort((a,b) => normalize(a.series||'\uffff').localeCompare(normalize(b.series||'\uffff')) ||
+      (a.seriesVolume ?? 1e9) - (b.seriesVolume ?? 1e9) || byTitle(a,b)); break;
     default: arr.sort((a,b) => String(b.updatedAt||b.createdAt||'').localeCompare(String(a.updatedAt||a.createdAt||'')));
   }
   return arr;
@@ -331,7 +417,7 @@ function mergeCandidates(lists, wantedTitle, wantedAuthor){
           languages: [...(c.languages || [])] });
         continue;
       }
-      for (const f of ['author','year','coverUrl','pages','publisher','isbn'])
+      for (const f of ['author','year','coverUrl','pages','publisher','isbn','olKey'])
         if (!found[f] && c[f]) found[f] = c[f];
       found.editions = Math.max(found.editions || 0, c.editions || 0);
       for (const g of c.genres || []) if (!found.genres.includes(g)) found.genres.push(g);
@@ -363,13 +449,319 @@ function authorLastWord(author){
   const parts = String(author || '').trim().split(/\s+/).filter(Boolean);
   return parts.length > 1 ? parts[parts.length - 1] : '';
 }
+
+/* ---------- Pacote B: fila, roleta, diário, meta, séries, CSV ---------- */
+/* Fila do Quero ler: queuePos 1..N só nos quero; mover troca com o
+   vizinho e renumera todo mundo (ids estáveis, sem buracos). */
+function queueOrder(books){
+  return sortBooks(books.filter(b => b.status === 'quero'), 'fila');
+}
+function moveInQueue(books, id, dir){
+  const queue = queueOrder(books);
+  const i = queue.findIndex(b => b.id === id);
+  const j = i + (dir < 0 ? -1 : 1);
+  if (i < 0 || j < 0 || j >= queue.length) return books;
+  [queue[i], queue[j]] = [queue[j], queue[i]];
+  const pos = new Map(queue.map((b, k) => [b.id, k + 1]));
+  return books.map(b => pos.has(b.id) ? { ...b, queuePos: pos.get(b.id) } : b);
+}
+function renumberQueue(books){
+  const pos = new Map(queueOrder(books).map((b, k) => [b.id, k + 1]));
+  return books.map(b => b.status === 'quero'
+    ? { ...b, queuePos: pos.get(b.id) } : { ...b, queuePos: null });
+}
+/* Roleta: sorteia do Quero ler com filtros; rng injetável p/ teste.
+   Quem está no topo da fila tem peso maior (mas todos podem sair). */
+function roulettePool(books, opts){
+  const o = opts || {};
+  return books.filter(b => b.status === 'quero' &&
+    (!o.genre || (b.genres || []).some(g => normalize(g) === normalize(o.genre))) &&
+    (!o.maxPages || (b.pages && b.pages <= o.maxPages)));
+}
+function roulettePick(books, opts, rng){
+  const pool = roulettePool(books, opts);
+  if (!pool.length) return null;
+  const rand = typeof rng === 'function' ? rng : Math.random;
+  const ordered = sortBooks(pool, 'fila');
+  const weights = ordered.map((b, i) => Math.max(1, 6 - i));
+  let ticket = rand() * weights.reduce((a, w) => a + w, 0);
+  for (let i = 0; i < ordered.length; i++){
+    ticket -= weights[i];
+    if (ticket < 0) return ordered[i];
+  }
+  return ordered[ordered.length - 1];
+}
+/* Diário: atualizar a página atual registra o dia sozinho.
+   delta = páginas avançadas hoje (nunca negativo). */
+function logReading(book, newPage, dateStr){
+  const date = isValidDateStr(dateStr) ? dateStr : localDateStr();
+  const page = parseIntOrNull(newPage);
+  const log = sanitizeLog(book.readingLog);
+  if (page == null) return { ...book, readingLog: log };
+  const prevPage = parseIntOrNull(book.currentPage) || 0;
+  const today = log.find(x => x.date === date);
+  const delta = Math.max(0, page - prevPage);
+  if (today){ today.page = Math.max(today.page, page); today.delta += delta; }
+  else log.push({ date, page, delta });
+  return { ...book, currentPage: page, readingLog: sanitizeLog(log) };
+}
+function diaryStats(books, todayStr){
+  const today = isValidDateStr(todayStr) ? todayStr : localDateStr();
+  const byDate = new Map();
+  for (const b of books) for (const x of b.readingLog || [])
+    byDate.set(x.date, (byDate.get(x.date) || 0) + (x.delta || 0));
+  const days = [...byDate.entries()].filter(([, d]) => d > 0)
+    .sort((a, b) => a[0].localeCompare(b[0]));
+  const totalPages = days.reduce((a, [, d]) => a + d, 0);
+  const last30 = days.filter(([d]) =>
+    (new Date(today) - new Date(d)) / 86400000 < 30);
+  const pagesPerDay = last30.length
+    ? Math.round(last30.reduce((a, [, d]) => a + d, 0) / 30 * 10) / 10 : 0;
+  /* sequência: dias seguidos com leitura terminando hoje ou ontem */
+  const daySet = new Set(days.map(([d]) => d));
+  const shift = (ds, n) => {
+    const d = new Date(ds + 'T12:00:00'); d.setDate(d.getDate() + n);
+    return localDateStr(d);
+  };
+  let cursor = daySet.has(today) ? today : shift(today, -1);
+  let streak = 0;
+  while (daySet.has(cursor)){ streak++; cursor = shift(cursor, -1); }
+  return { totalPages, activeDays: days.length, pagesPerDay, streak,
+           byDate: Object.fromEntries(days) };
+}
+function estimateFinish(book, pagesPerDay, todayStr){
+  const total = parseIntOrNull(book.pages), cur = parseIntOrNull(book.currentPage) || 0;
+  if (!total || cur >= total || !(pagesPerDay > 0)) return null;
+  const daysLeft = Math.ceil((total - cur) / pagesPerDay);
+  const d = new Date((isValidDateStr(todayStr) ? todayStr : localDateStr()) + 'T12:00:00');
+  d.setDate(d.getDate() + daysLeft);
+  return { daysLeft, date: localDateStr(d) };
+}
+/* Meta anual: livros terminados no ano (finishedDate + histórico de
+   releituras) e páginas (diário no ano; sem diário, páginas dos
+   livros terminados no ano). */
+function finishedInYear(books, year){
+  const out = [];
+  for (const b of books){
+    const dates = [];
+    if (b.finishedDate) dates.push(b.finishedDate);
+    for (const r of b.readings || []) if (r.finished) dates.push(r.finished);
+    for (const d of dates) if (d.startsWith(String(year))) out.push({ book: b, date: d });
+  }
+  return out;
+}
+function goalProgress(books, goal, year){
+  const y = year || new Date().getFullYear();
+  const done = finishedInYear(books, y);
+  let pages = 0, diaryPages = 0;
+  for (const b of books) for (const x of b.readingLog || [])
+    if (x.date.startsWith(String(y))) diaryPages += x.delta || 0;
+  pages = diaryPages || done.reduce((a, e) => a + (e.book.pages || 0), 0);
+  const g = goal || {};
+  return { year: y, booksDone: done.length, pagesDone: pages,
+    goalBooks: parseIntOrNull(g.books), goalPages: parseIntOrNull(g.pages),
+    booksPct: g.books ? Math.min(100, Math.round(done.length / g.books * 100)) : null,
+    pagesPct: g.pages ? Math.min(100, Math.round(pages / g.pages * 100)) : null };
+}
+function monthlyFinished(books, year){
+  const months = Array(12).fill(0);
+  for (const e of finishedInYear(books, year))
+    months[Number(e.date.slice(5, 7)) - 1]++;
+  return months;
+}
+function ratingDistribution(books){
+  const dist = Array(11).fill(0);
+  for (const b of books) if (b.rating != null)
+    dist[Math.max(0, Math.min(10, Math.round(b.rating)))]++;
+  return dist;
+}
+function nextInSeries(books, book){
+  if (!book.series) return null;
+  const siblings = books.filter(b => b.id !== book.id &&
+    normalize(b.series) === normalize(book.series) &&
+    b.seriesVolume != null &&
+    (book.seriesVolume == null || b.seriesVolume > book.seriesVolume))
+    .sort((a, b) => a.seriesVolume - b.seriesVolume);
+  return siblings[0] || null;
+}
+function readCount(book){
+  return (book.readings || []).filter(r => r.finished).length +
+    (book.status === 'lido' ? 1 : 0);
+}
+/* CSV genérico (aspas, vírgula ou ponto-e-vírgula). */
+function parseCsv(text){
+  const src = String(text || '').replace(/^\ufeff/, '');
+  const firstLine = src.split(/\r?\n/, 1)[0] || '';
+  const delim = (firstLine.match(/;/g) || []).length >
+    (firstLine.match(/,/g) || []).length ? ';' : ',';
+  const rows = [];
+  let row = [], cell = '', inQuotes = false;
+  for (let i = 0; i < src.length; i++){
+    const ch = src[i];
+    if (inQuotes){
+      if (ch === '"'){
+        if (src[i + 1] === '"'){ cell += '"'; i++; }
+        else inQuotes = false;
+      } else cell += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === delim){ row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r'){
+      if (ch === '\r' && src[i + 1] === '\n') i++;
+      row.push(cell); cell = '';
+      if (row.some(c => c.trim() !== '')) rows.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  row.push(cell);
+  if (row.some(c => c.trim() !== '')) rows.push(row);
+  if (!rows.length) return { headers: [], records: [] };
+  const headers = rows[0].map(h => h.trim());
+  const records = rows.slice(1).map(r => {
+    const o = {};
+    headers.forEach((h, i) => { o[h] = (r[i] ?? '').trim(); });
+    return o;
+  });
+  return { headers, records };
+}
+function csvDate(v){
+  const s = String(v || '').trim();
+  let m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/.exec(s);
+  if (m) return isValidDateStr(`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`)
+    ? `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}` : '';
+  m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/.exec(s);
+  if (m) return isValidDateStr(`${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`)
+    ? `${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}` : '';
+  return '';
+}
+/* Título do Goodreads traz série: "Duna (Crônicas de Duna, #1)". */
+function splitSeriesFromTitle(title){
+  const m = /^(.*?)\s*\(([^()]+?),\s*#([\d]+(?:[.,]\d+)?)\)\s*$/.exec(String(title || ''));
+  if (!m) return { title: String(title || '').trim(), series: '', seriesVolume: null };
+  return { title: m[1].trim(), series: m[2].trim(),
+           seriesVolume: parseVolume(m[3]) };
+}
+/* Converte CSV do Goodreads / Skoob (ou compatível) p/ livros.
+   Retorna null se não reconhecer as colunas. */
+function csvToBooks(text){
+  const { headers, records } = parseCsv(text);
+  if (!headers.length) return null;
+  const normHeaders = headers.map(h => normalize(h));
+  const col = (...names) => {
+    for (const name of names){
+      const i = normHeaders.indexOf(normalize(name));
+      if (i >= 0) return headers[i];
+    }
+    return null;
+  };
+  const cTitle = col('Title', 'Título', 'Titulo', 'Livro', 'Nome');
+  if (!cTitle) return null;
+  const isGoodreads = normHeaders.includes('exclusive shelf') ||
+    normHeaders.includes('my rating');
+  const cAuthor = col('Author', 'Autor', 'Autores');
+  const cIsbn = col('ISBN13', 'ISBN', 'Isbn');
+  const cRating = col('My Rating', 'Nota', 'Minha nota', 'Avaliação', 'Rating');
+  const cPages = col('Number of Pages', 'Páginas', 'Paginas', 'Pages');
+  const cRead = col('Date Read', 'Data de leitura', 'Terminado em', 'Data término');
+  const cStarted = col('Date Started', 'Data de início', 'Comecei em');
+  const cShelf = col('Exclusive Shelf', 'Estante', 'Situação', 'Status', 'Prateleira');
+  const cShelves = col('Bookshelves', 'Prateleiras', 'Estantes', 'Tags', 'Etiquetas');
+  const cPublisher = col('Publisher', 'Editora');
+  const cYear = col('Original Publication Year', 'Year Published', 'Ano', 'Ano de publicação');
+  const cBinding = col('Binding', 'Formato', 'Tipo');
+  const cReview = col('My Review', 'Resenha', 'Comentário', 'Review');
+  const cReadCount = col('Read Count', 'Vezes lido', 'Releituras');
+  const shelfStatus = v => {
+    const n = normalize(v);
+    if (!n) return null;
+    if (/(did-not-finish|did not finish|abandon)/.test(n)) return 'abandonei';
+    if (/(currently-reading|currently reading|lendo)/.test(n)) return 'lendo';
+    if (/(to-read|to read|quero|wishlist)/.test(n)) return 'quero';
+    if (/(paused|pausado|on-hold)/.test(n)) return 'pausado';
+    if (/(^read$|lido|finished)/.test(n)) return 'lido';
+    return null;
+  };
+  const books = [];
+  let ignored = 0;
+  for (const r of records){
+    const rawTitle = r[cTitle];
+    if (!rawTitle){ ignored++; continue; }
+    const { title, series, seriesVolume } = splitSeriesFromTitle(rawTitle);
+    const shelves = cShelves ? r[cShelves].split(/[,;]/).map(x => x.trim()).filter(Boolean) : [];
+    let status = cShelf ? shelfStatus(r[cShelf]) : null;
+    if (!status) for (const sh of shelves){ status = shelfStatus(sh); if (status) break; }
+    if (!status) status = 'lido';
+    const tags = shelves.filter(sh => !shelfStatus(sh));
+    let rating = null;
+    if (cRating && r[cRating]){
+      const n = parseFloat(String(r[cRating]).replace(',', '.'));
+      if (isFinite(n) && n > 0) rating = isGoodreads && n <= 5 ? n * 2 : n;
+    }
+    const binding = normalize(cBinding ? r[cBinding] : '');
+    const format = /audio/.test(binding) ? 'audiobook'
+      : /(ebook|kindle|digital)/.test(binding) ? 'ebook'
+      : binding ? 'fisico' : '';
+    const finishedDate = cRead ? csvDate(r[cRead]) : '';
+    const readings = [];
+    const rc = cReadCount ? parseInt(r[cReadCount], 10) : NaN;
+    if (isFinite(rc) && rc > 1 && finishedDate)
+      for (let i = 1; i < rc; i++) readings.push({ started: '', finished: finishedDate });
+    books.push({
+      title, series, seriesVolume,
+      author: cAuthor ? r[cAuthor] : '',
+      status, rating, tags,
+      isbn: cIsbn ? r[cIsbn].replace(/^="?|"?$/g, '') : '',
+      pages: cPages ? parseInt(r[cPages], 10) || null : null,
+      finishedDate: status === 'lido' ? finishedDate : '',
+      startedDate: cStarted ? csvDate(r[cStarted]) : '',
+      publisher: cPublisher ? r[cPublisher] : '',
+      year: cYear ? parseInt(r[cYear], 10) || null : null,
+      format, comment: cReview ? r[cReview] : '', readings
+    });
+  }
+  return { books, ignored, source: isGoodreads ? 'Goodreads' : 'CSV' };
+}
+function booksToCsv(books){
+  const cell = v => {
+    const s = String(v ?? '');
+    return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const head = ['Title','Author','ISBN13','My Rating','Number of Pages',
+    'Date Read','Date Started','Exclusive Shelf','Bookshelves','Publisher',
+    'Original Publication Year','Binding','My Review','Read Count'];
+  const shelf = { lido:'read', lendo:'currently-reading', quero:'to-read',
+    pausado:'paused', abandonei:'did-not-finish' };
+  const lines = [head.join(',')];
+  for (const b of books){
+    const title = b.series && b.seriesVolume != null
+      ? `${b.title} (${b.series}, #${String(b.seriesVolume).replace('.', ',')})` : b.title;
+    lines.push([title, b.author, b.isbn,
+      b.rating != null ? String(b.rating / 2).replace('.', ',') : '',
+      b.pages || '', b.finishedDate || '', b.startedDate || '',
+      shelf[b.status] || '', (b.tags || []).join(', '), b.publisher || '',
+      b.year || '', FORMATS[b.format] || '', b.comment || '',
+      readCount(b) || ''].map(cell).join(','));
+  }
+  return lines.join('\n');
+}
+/* Sinopse da Open Library: description pode ser texto ou {value}. */
+function extractSynopsis(data){
+  const d = data && data.description;
+  const text = typeof d === 'string' ? d : (d && typeof d.value === 'string' ? d.value : '');
+  return text.replace(/\s+/g, ' ').trim().slice(0, 8000);
+}
+
 if (typeof module !== 'undefined' && module.exports){
   module.exports = { normalize, normalizeIsbn, isbnCanonical, parseRating, fmtRating,
     progressPct, dedupeKey, titleAuthorKey, sanitizeBook, normalizeStatus,
     mergeBooks, replaceBooks, sortBooks, mapSubjects, GENRE_PRESETS,
     titleVariants, canonicalTitle, candidateScore, mergeCandidates,
     buildSearchQueries, authorLastWord, escHtml, localDateStr, isValidDateStr,
-    validCoverUrl, validCoverData, bookMatchesSearch, backupReminderDue };
+    validCoverUrl, validCoverData, bookMatchesSearch, backupReminderDue,
+    queueOrder, moveInQueue, renumberQueue, roulettePool, roulettePick,
+    logReading, diaryStats, estimateFinish, finishedInYear, goalProgress,
+    monthlyFinished, ratingDistribution, nextInSeries, readCount,
+    parseCsv, csvDate, splitSeriesFromTitle, csvToBooks, booksToCsv,
+    extractSynopsis, sanitizeTags, parseVolume, STATUS, FORMATS };
 }
 
 /* ---------- app (navegador / WebView) ---------- */
@@ -377,7 +769,7 @@ if (typeof document !== 'undefined'){
 const $ = id => document.getElementById(id);
 const state = {
   books: [], tab: 'lido', view: 'capas', theme: 'classica', sort: 'recentes',
-  search: '', genre: '', editingId: null, formStatus: 'lido', formGenres: [],
+  search: '', genre: '', tag: '', goal: {}, editingId: null, formStatus: 'lido', formGenres: [], formOlKey: '',
   formCoverData: '', formCoverUrl: '', formCandidateGenres: [],
   storageBlocked: false, lastBackupAt: '', backupSnoozeUntil: ''
 };
@@ -453,7 +845,7 @@ async function persistBooks(){
 async function persistSettings(){
   return store.set('settings', { theme: state.theme, view: state.view,
     sort: state.sort, tab: state.tab, lastBackupAt: state.lastBackupAt,
-    backupSnoozeUntil: state.backupSnoozeUntil });
+    backupSnoozeUntil: state.backupSnoozeUntil, goal: state.goal });
 }
 async function persist(){ const ok = await persistBooks(); await persistSettings(); return ok; }
 /* Troca o acervo e grava; se a gravação falhar, volta ao anterior
@@ -481,21 +873,31 @@ function coverHtml(book, showScore){
   if (src) return `<div class="cover-wrap"><img class="cover-bg" src="${esc(src)}" alt="" loading="lazy" decoding="async"><img class="cover-img" src="${esc(src)}" alt="Capa de ${esc(book.title)}" loading="lazy" decoding="async" onerror="this.closest('.cover-wrap').classList.add('broken')"><div class="generated cover-fallback" style="background:${coverColor(book.title)}"><div class="g-title">${esc(book.title)}</div><div class="g-author">${esc(book.author)}</div></div>${score}</div>`;
   return `<div class="cover-wrap"><div class="generated" style="background:${coverColor(book.title)}"><div class="g-title">${esc(book.title)}</div><div class="g-author">${esc(book.author)}</div></div>${score}</div>`;
 }
+function badgesHtml(b){
+  const out = [];
+  if (b.status === 'quero' && b.queuePos) out.push(`<span class="badge queue">#${b.queuePos} na fila</span>`);
+  if (b.series) out.push(`<span class="badge">${esc(b.series)}${b.seriesVolume != null ? ' #' + String(b.seriesVolume).replace('.', ',') : ''}</span>`);
+  if (readCount(b) > 1) out.push(`<span class="badge">lido ${readCount(b)}×</span>`);
+  if (b.loanTo) out.push(`<span class="badge loan">emprestado p/ ${esc(b.loanTo)}</span>`);
+  for (const t of (b.tags || []).slice(0, 3)) out.push(`<span class="badge">#${esc(t)}</span>`);
+  return out.length ? `<div>${out.join('')}</div>` : '';
+}
 function metaLine(b){
   const parts = [];
-  if (b.genres && b.genres.length) parts.push(b.genres.join(' · '));
-  if (b.status === 'lendo'){
+  if (b.genres && b.genres.length) parts.push(esc(b.genres.join(' · ')));
+  if (b.status === 'lendo' || b.status === 'pausado' || b.status === 'abandonei'){
     const pct = progressPct(b);
-    parts.push(pct != null ? `pág. ${b.currentPage} de ${b.pages} · ${pct}%` : (b.pages ? `${b.pages} pág.` : 'lendo agora'));
+    parts.push(pct != null ? `pág. ${b.currentPage} de ${b.pages} · ${pct}%` : (b.pages ? `${b.pages} pág.` : STATUS[b.status].toLowerCase()));
   } else if (b.status === 'lido'){
     if (b.pages) parts.push(`${b.pages} pág.`);
     if (b.finishedDate) parts.push('lido em ' + b.finishedDate.split('-').reverse().join('/'));
   } else if (b.pages) parts.push(`${b.pages} pág.`);
-  return parts.join('<br>');
+  return parts.join('<br>') + badgesHtml(b);
 }
 function visibleBooks(){
   let arr = state.books.filter(b => b.status === state.tab);
   if (state.genre) arr = arr.filter(b => (b.genres||[]).some(g => normalize(g) === normalize(state.genre)));
+  if (state.tag) arr = arr.filter(b => (b.tags||[]).some(t => normalize(t) === normalize(state.tag)));
   if (state.search) arr = arr.filter(b => bookMatchesSearch(b, state.search));
   return sortBooks(arr, state.sort);
 }
@@ -507,17 +909,20 @@ function render(){
   for (const btn of $('view-seg').children) btn.classList.toggle('on', btn.dataset.view === state.view);
   for (const btn of $('theme-seg').children) btn.classList.toggle('on', btn.dataset.themeVal === state.theme);
   $('sort').value = state.sort;
-  const counts = { lido:0, lendo:0, quero:0 };
+  const counts = { lido:0, lendo:0, quero:0, pausado:0, abandonei:0 };
   let pagesRead = 0, ratingSum = 0, ratingCount = 0;
   for (const b of state.books){
     counts[b.status]++;
-    if (b.status === 'lido' && b.pages) pagesRead += b.pages;
-    if (b.status === 'lendo' && b.currentPage) pagesRead += b.currentPage;
+    if (b.status === 'lido' && b.pages) pagesRead += b.pages * Math.max(1, readCount(b));
+    if ((b.status === 'lendo' || b.status === 'pausado') && b.currentPage) pagesRead += b.currentPage;
     if (b.rating != null){ ratingSum += b.rating; ratingCount++; }
   }
   $('count-lido').textContent = counts.lido ? `(${counts.lido})` : '';
   $('count-lendo').textContent = counts.lendo ? `(${counts.lendo})` : '';
   $('count-quero').textContent = counts.quero ? `(${counts.quero})` : '';
+  $('count-pausado').textContent = counts.pausado ? `(${counts.pausado})` : '';
+  $('count-abandonei').textContent = counts.abandonei ? `(${counts.abandonei})` : '';
+  $('queue-row').hidden = state.tab !== 'quero' || !counts.quero;
   $('summary').textContent = state.books.length
     ? `${counts.lido} lidos · ${counts.lendo} lendo · ${counts.quero} quero ler` +
       (ratingCount ? ` · nota média ${fmtRating(ratingSum/ratingCount)}` : '') +
@@ -535,6 +940,16 @@ function render(){
   $('genre-chips').scrollLeft = chipsScroll;
   for (const chip of $('genre-chips').children)
     chip.onclick = () => { state.genre = chip.dataset.genre; render(); };
+  const tagCounts = new Map();
+  for (const b of state.books) if (b.status === state.tab)
+    for (const t of b.tags || []) tagCounts.set(t, (tagCounts.get(t)||0)+1);
+  $('tag-chips').innerHTML = tagCounts.size
+    ? [`<button class="chip ${!state.tag?'on':''}" data-tag="">Todas etiquetas</button>`]
+      .concat([...tagCounts.entries()].sort((a,b)=>b[1]-a[1])
+        .map(([t,c]) => `<button class="chip ${normalize(state.tag)===normalize(t)?'on':''}" data-tag="${esc(t)}">#${esc(t)} (${c})</button>`)).join('')
+    : '';
+  for (const chip of $('tag-chips').children)
+    chip.onclick = () => { state.tag = chip.dataset.tag; render(); };
 
   const banner = $('backup-banner');
   if (banner) banner.hidden = state.storageBlocked ||
@@ -547,24 +962,26 @@ function render(){
     const msgs = {
       lido: ['Nenhum livro lido por aqui ainda', 'Toque em “+ Livro” e registre o primeiro — com capa, nota e tudo.'],
       lendo: ['Nada em leitura agora', 'Começou um livro? Adicione aqui e acompanhe a página e o progresso.'],
-      quero: ['Sua lista de desejos está vazia', 'Anote os próximos livros que você quer ler pra não esquecer.']
+      quero: ['Sua lista de desejos está vazia', 'Anote os próximos livros que você quer ler pra não esquecer.'],
+      pausado: ['Nenhum livro pausado', 'Pausou uma leitura? Ela fica guardada aqui, com a página onde parou.'],
+      abandonei: ['Nenhum livro abandonado', 'Nem todo livro merece terminar — os que você largar ficam aqui, sem culpa.']
     };
-    const m = (state.search || state.genre)
-      ? ['Nada encontrado', 'Tente outra busca ou limpe o filtro de gênero.']
+    const m = (state.search || state.genre || state.tag)
+      ? ['Nada encontrado', 'Tente outra busca ou limpe os filtros.']
       : msgs[state.tab];
     $('empty').innerHTML = `<div class="big">${m[0]}</div>${m[1]}`;
     list.innerHTML = '';
     return;
   }
   if (state.view === 'planilha'){
-    list.innerHTML = `<div class="table-head"><span></span><span>Título · autor</span><span style="text-align:right">${state.tab==='lendo'?'Progresso':'Nota'}</span><span style="text-align:right">Páginas</span></div>` +
+    list.innerHTML = `<div class="table-head"><span></span><span>Título · autor</span><span style="text-align:right">${(state.tab==='lendo'||state.tab==='pausado'||state.tab==='abandonei')?'Progresso':'Nota'}</span><span style="text-align:right">Páginas</span></div>` +
       books.map(b => `<button class="row-line" data-id="${esc(b.id)}">${coverHtml(b,false)}
         <span><span class="row-title">${esc(b.title)}</span><br><span class="row-sub">${esc(b.author)}${b.genres?.length ? ' · ' + esc(b.genres.join(', ')) : ''}</span></span>
-        <span class="row-num">${b.status==='lendo' ? (progressPct(b) != null ? progressPct(b)+'%' : '—') : fmtRating(b.rating)}</span>
+        <span class="row-num">${['lendo','pausado','abandonei'].includes(b.status) ? (progressPct(b) != null ? progressPct(b)+'%' : '—') : fmtRating(b.rating)}</span>
         <span class="row-pages">${b.pages || '—'}</span></button>`).join('');
   } else {
     list.innerHTML = books.map(b => {
-      const pct = b.status === 'lendo' ? progressPct(b) : null;
+      const pct = ['lendo','pausado'].includes(b.status) ? progressPct(b) : null;
       return `<button class="card" data-id="${esc(b.id)}">${coverHtml(b, true)}
         <div class="card-title">${esc(b.title)}</div>
         <div class="card-author">${esc(b.author)}</div>
@@ -607,33 +1024,90 @@ document.querySelectorAll('.sheet-backdrop').forEach(el =>
 
 /* ---------- detalhe ---------- */
 let detailId = null;
+function fmtDate(ds){ return ds ? ds.split('-').reverse().join('/') : ''; }
+async function fetchSynopsis(book){
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    let key = book.olKey;
+    if (!key && isbnCanonical(book.isbn)){
+      const r = await fetch('https://openlibrary.org/isbn/' +
+        isbnCanonical(book.isbn) + '.json', { signal: ctrl.signal });
+      if (r.ok){
+        const ed = await r.json();
+        key = ed.works && ed.works[0] && ed.works[0].key;
+      }
+    }
+    if (!key) return null;
+    const r = await fetch('https://openlibrary.org' + key + '.json',
+      { signal: ctrl.signal });
+    if (!r.ok) return null;
+    const text = extractSynopsis(await r.json());
+    return text ? { synopsis: text, olKey: key } : null;
+  } catch(e){ return null; }
+  finally { clearTimeout(timer); }
+}
 function openDetail(id){
   const b = state.books.find(x => x.id === id); if (!b) return;
   detailId = id;
   const pct = progressPct(b);
+  const diary = diaryStats(state.books);
+  const est = b.status === 'lendo' ? estimateFinish(b, diary.pagesPerDay) : null;
+  const next = nextInSeries(state.books, b);
   const rows = [
-    ['Situação', STATUS[b.status]],
+    ['Situação', STATUS[b.status] + (readCount(b) > 1 ? ` · lido ${readCount(b)}×` : '')],
     b.rating != null ? ['Sua nota', fmtRating(b.rating) + ' / 10'] : null,
     b.genres?.length ? ['Gêneros', b.genres.join(', ')] : null,
-    b.pages ? ['Páginas', b.status === 'lendo' && b.currentPage ? `${b.currentPage} de ${b.pages} (${pct ?? 0}%)` : String(b.pages)] : null,
-    b.finishedDate ? ['Terminei em', b.finishedDate.split('-').reverse().join('/')] : null,
+    b.tags?.length ? ['Etiquetas', b.tags.map(t => '#' + t).join(' ')] : null,
+    b.series ? ['Série', b.series + (b.seriesVolume != null ? ' · volume ' + String(b.seriesVolume).replace('.', ',') : '')] : null,
+    b.pages ? ['Páginas', b.currentPage && b.status !== 'lido' ? `${b.currentPage} de ${b.pages} (${pct ?? 0}%)` : String(b.pages)] : null,
+    b.startedDate ? ['Comecei em', fmtDate(b.startedDate)] : null,
+    b.finishedDate ? ['Terminei em', fmtDate(b.finishedDate)] : null,
+    (b.readings || []).length ? ['Leituras anteriores',
+      b.readings.map(r => [fmtDate(r.started), fmtDate(r.finished)].filter(Boolean).join(' → ')).join(' · ')] : null,
+    est ? ['Estimativa', `termina em ~${est.daysLeft} dia(s) (${fmtDate(est.date)}), no seu ritmo de ${String(diary.pagesPerDay).replace('.', ',')} pág./dia`] : null,
+    b.format ? ['Formato', FORMATS[b.format]] : null,
+    b.owned != null ? ['Tenho', b.owned ? 'Sim' : 'Não'] : null,
+    b.location ? ['Onde está', b.location] : null,
+    b.loanTo ? ['Emprestado para', b.loanTo + (b.loanSince ? ' desde ' + fmtDate(b.loanSince) : '')] : null,
     b.publisher ? ['Editora', b.publisher] : null,
     b.year ? ['Ano', String(b.year)] : null,
     b.isbn ? ['ISBN', b.isbn] : null,
     b.comment ? ['Comentário', b.comment] : null
   ].filter(Boolean);
-  const move = b.status === 'quero'
-    ? `<button class="btn primary" id="d-move">Comecei a ler</button>`
-    : b.status === 'lendo'
-    ? `<button class="btn primary" id="d-move">Terminei!</button>`
-    : `<button class="btn" id="d-move">Ler de novo</button>`;
+  const mainAction = {
+    quero: '<button class="btn primary" id="d-move">Comecei a ler</button>',
+    lendo: '<button class="btn primary" id="d-move">Terminei!</button>',
+    pausado: '<button class="btn primary" id="d-move">Retomar leitura</button>',
+    abandonei: '<button class="btn primary" id="d-move">Dar outra chance</button>',
+    lido: '<button class="btn" id="d-move">Ler de novo</button>'
+  }[b.status];
+  const extra = [];
+  if (b.status === 'lendo') extra.push('<button class="btn" id="d-pause">Pausar</button>',
+    '<button class="btn ghost" id="d-drop">Abandonei</button>');
+  if (b.status === 'pausado') extra.push('<button class="btn ghost" id="d-drop">Abandonei</button>');
+  if (b.status === 'quero'){
+    const q = queueOrder(state.books), i = q.findIndex(x => x.id === b.id);
+    extra.push(`<span class="badge queue">#${i + 1} de ${q.length} na fila</span>`,
+      `<button class="btn small" id="d-up" ${i <= 0 ? 'disabled' : ''}>↑ Subir</button>`,
+      `<button class="btn small" id="d-down" ${i >= q.length - 1 ? 'disabled' : ''}>↓ Descer</button>`);
+  }
   $('detail-content').innerHTML = `
     <div class="detail-head">${coverHtml(b, true)}
       <div><div class="detail-title">${esc(b.title)}</div>
-      <div class="detail-author">${esc(b.author)}</div>${move}</div>
+      <div class="detail-author">${esc(b.author)}</div>
+      <div class="detail-actions">${mainAction}${extra.join('')}</div></div>
     </div>
-    ${pct != null && b.status === 'lendo' ? `<div class="progress-line"><div class="progress-bar"><div style="width:${pct}%"></div></div><span>${pct}%</span></div>` : ''}
+    ${pct != null && ['lendo','pausado'].includes(b.status) ? `<div class="progress-line"><div class="progress-bar"><div style="width:${pct}%"></div></div><span>${pct}%</span></div>` : ''}
+    ${['lendo','pausado'].includes(b.status) ? `<div class="page-update">
+      <label>Li até a página <input id="d-page" inputmode="numeric" value="${b.currentPage || ''}"></label>
+      <button class="btn small primary" id="d-page-save">Registrar hoje</button>
+      ${diary.streak ? `<span class="badge">🔥 ${diary.streak} dia(s) seguidos</span>` : ''}
+    </div>` : ''}
     <div class="detail-rows">${rows.map(([k,v]) => `<div><b>${k}:</b> ${esc(v)}</div>`).join('')}</div>
+    ${next ? `<p class="hint">Próximo da série: <button class="chip" id="d-next">${esc(next.title)}${next.seriesVolume != null ? ' #' + String(next.seriesVolume).replace('.', ',') : ''}</button></p>` : ''}
+    ${b.synopsis ? `<h3>Sinopse</h3><p class="synopsis">${esc(b.synopsis)}</p>`
+      : (b.olKey || b.isbn) ? '<button class="btn" id="d-synopsis">Buscar sinopse (Open Library)</button>' : ''}
     <div class="form-actions">
       <button class="btn danger" id="d-delete">Apagar</button><span class="spacer"></span>
       <button class="btn primary" id="d-edit">Editar</button>
@@ -641,32 +1115,84 @@ function openDetail(id){
   openSheet('detail-backdrop');
   $('d-edit').onclick = () => { closeSheet('detail-backdrop'); openForm(b); };
   $('d-delete').onclick = () => deleteBook(b);
+  if (next) $('d-next').onclick = () => openDetail(next.id);
+  const synBtn = $('d-synopsis');
+  if (synBtn) synBtn.onclick = async () => {
+    synBtn.disabled = true; synBtn.textContent = 'Buscando sinopse…';
+    const found = await fetchSynopsis(b);
+    if (!found){ toast('Sem sinopse na Open Library para este livro (ou sem internet).'); synBtn.disabled = false; synBtn.textContent = 'Buscar sinopse (Open Library)'; return; }
+    const updated = state.books.map(x => x.id === b.id
+      ? { ...x, synopsis: found.synopsis, olKey: found.olKey } : x);
+    if (await commitBooks(updated)) openDetail(b.id);
+  };
+  const pageBtn = $('d-page-save');
+  if (pageBtn) pageBtn.onclick = async () => {
+    const page = parseIntOrNull($('d-page').value);
+    if (page == null){ toast('Escreve a página onde você parou.'); return; }
+    if (b.pages && page > b.pages){ toast('A página não pode passar do total do livro.'); return; }
+    const updated = state.books.map(x => x.id === b.id
+      ? { ...logReading(x, page), status: 'lendo',
+          startedDate: x.startedDate || localDateStr(),
+          updatedAt: new Date().toISOString() } : x);
+    state.tab = 'lendo';
+    if (await commitBooks(updated)){
+      await persistSettings();
+      toast('Registrado no diário de leitura. 📖');
+      openDetail(b.id);
+    }
+  };
+  const moveQueue = async dir => {
+    if (await commitBooks(moveInQueue(state.books, b.id, dir))) openDetail(b.id);
+  };
+  if ($('d-up')) $('d-up').onclick = () => moveQueue(-1);
+  if ($('d-down')) $('d-down').onclick = () => moveQueue(1);
+  const changeStatus = async (status, tab) => {
+    const updated = state.books.map(x => x.id === b.id
+      ? { ...x, status, queuePos: status === 'quero' ? x.queuePos : null,
+          startedDate: status === 'lendo' && !x.startedDate ? localDateStr() : x.startedDate,
+          updatedAt: new Date().toISOString() } : x);
+    state.tab = tab;
+    closeSheet('detail-backdrop');
+    if (await commitBooks(renumberQueue(updated))) await persistSettings();
+  };
+  if ($('d-pause')) $('d-pause').onclick = () => changeStatus('pausado', 'pausado');
+  if ($('d-drop')) $('d-drop').onclick = () => {
+    if (confirm(`Marcar “${b.title}” como abandonado? A página onde parou fica guardada.`))
+      changeStatus('abandonei', 'abandonei');
+  };
   $('d-move').onclick = async () => {
     const snapshot = JSON.parse(JSON.stringify(state.books));
-    const book = state.books.find(x => x.id === b.id);
-    if (book.status === 'quero'){ book.status = 'lendo'; state.tab = 'lendo'; }
-    else if (book.status === 'lendo'){
-      book.status = 'lido'; book.currentPage = null;
-      if (!book.finishedDate) book.finishedDate = localDateStr();
+    let books = state.books.map(x => ({ ...x }));
+    const book = books.find(x => x.id === b.id);
+    if (book.status === 'quero' || book.status === 'pausado' || book.status === 'abandonei'){
+      book.status = 'lendo'; book.queuePos = null;
+      if (!book.startedDate) book.startedDate = localDateStr();
+      state.tab = 'lendo';
+    } else if (book.status === 'lendo'){
+      book.status = 'lido';
+      book.finishedDate = book.finishedDate || localDateStr();
+      if (book.pages) Object.assign(book, logReading(book, book.pages));
+      book.currentPage = null;
       state.tab = 'lido';
       book.updatedAt = new Date().toISOString();
       closeSheet('detail-backdrop');
-      if (await commitBooks(state.books)){
+      if (await commitBooks(renumberQueue(books))){
         await persistSettings();
-        toast('Parabéns! Quer dar a nota?'); openForm(book);
+        toast('Parabéns! Quer dar a nota?');
+        openForm(state.books.find(x => x.id === b.id));
       } else { state.books = snapshot; render(); }
       return;
-    } else {
-      if (book.finishedDate && !confirm(
-        'Ler de novo apaga a data em que você terminou (' +
-        book.finishedDate.split('-').reverse().join('/') + '). A nota fica. Continuar?'))
-        return;
-      book.status = 'lendo'; book.currentPage = null; book.finishedDate = '';
+    } else { /* lido -> relendo: guarda a leitura anterior no histórico */
+      book.readings = [...(book.readings || []),
+        { started: book.startedDate || '', finished: book.finishedDate || '' }]
+        .filter(r => r.started || r.finished);
+      book.status = 'lendo'; book.currentPage = null;
+      book.startedDate = localDateStr(); book.finishedDate = '';
       state.tab = 'lendo';
     }
     book.updatedAt = new Date().toISOString();
     closeSheet('detail-backdrop');
-    if (await commitBooks(state.books)) await persistSettings();
+    if (await commitBooks(renumberQueue(books))) await persistSettings();
     else { state.books = snapshot; render(); }
   };
 }
@@ -700,13 +1226,15 @@ function applyFormStatus(){
   for (const btn of $('status-seg').children)
     btn.classList.toggle('on', btn.dataset.status === state.formStatus);
   $('wrap-rating').style.display = state.formStatus === 'quero' ? 'none' : '';
-  $('wrap-current').style.display = state.formStatus === 'lendo' ? '' : 'none';
+  $('wrap-current').style.display =
+    ['lendo','pausado','abandonei'].includes(state.formStatus) ? '' : 'none';
   $('wrap-finished').style.display = state.formStatus === 'lido' ? '' : 'none';
+  $('wrap-started').style.display = state.formStatus === 'quero' ? 'none' : '';
   updateProgressLine();
 }
 function updateProgressLine(){
   const pct = progressPct({ pages: $('f-pages').value, currentPage: $('f-current').value });
-  const show = state.formStatus === 'lendo' && pct != null;
+  const show = ['lendo','pausado'].includes(state.formStatus) && pct != null;
   $('progress-line').hidden = !show;
   if (show){ $('progress-fill').style.width = pct + '%'; $('progress-text').textContent = pct + '% lido'; }
 }
@@ -716,6 +1244,7 @@ function openForm(book){
   state.formGenres = book ? [...(book.genres||[])] : [];
   state.formCoverData = book ? (book.coverData||'') : '';
   state.formCoverUrl = book ? (book.coverUrl||'') : '';
+  state.formOlKey = book ? (book.olKey||'') : '';
   state.formCandidateGenres = [];
   $('form-title').textContent = book ? 'Editar livro' : 'Novo livro';
   $('f-title').value = book?.title || '';
@@ -724,6 +1253,18 @@ function openForm(book){
   $('f-pages').value = book?.pages || '';
   $('f-current').value = book?.currentPage || '';
   $('f-finished').value = book?.finishedDate || '';
+  $('f-started').value = book?.startedDate || '';
+  $('f-series').value = book?.series || '';
+  $('f-volume').value = book?.seriesVolume != null ? String(book.seriesVolume).replace('.', ',') : '';
+  $('f-tags').value = (book?.tags || []).join(', ');
+  $('f-format').value = book?.format || '';
+  $('f-owned').value = book?.owned === true ? 'sim' : book?.owned === false ? 'nao' : '';
+  $('f-location').value = book?.location || '';
+  $('f-loanto').value = book?.loanTo || '';
+  $('f-loansince').value = book?.loanSince || '';
+  $('f-synopsis').value = book?.synopsis || '';
+  $('series-list').innerHTML = [...new Set(state.books.map(x => x.series).filter(Boolean))]
+    .sort().map(x => `<option value="${esc(x)}">`).join('');
   $('f-comment').value = book?.comment || '';
   $('f-publisher').value = book?.publisher || '';
   $('f-year').value = book?.year || '';
@@ -767,25 +1308,55 @@ $('book-form').addEventListener('submit', async e => {
     return fail('A página atual não pode passar do total de páginas.');
   if ($('f-finished').value && !isValidDateStr($('f-finished').value))
     return fail('A data de término não é uma data válida.');
+  if ($('f-started').value && !isValidDateStr($('f-started').value))
+    return fail('A data de início não é uma data válida.');
+  if ($('f-loansince').value && !isValidDateStr($('f-loansince').value))
+    return fail('A data do empréstimo não é uma data válida.');
+  if ($('f-volume').value.trim() && parseVolume($('f-volume').value) == null)
+    return fail('O volume da série precisa ser um número (ex.: 1 ou 1,5).');
   const existing = state.books.find(x => x.id === state.editingId);
   /* mudar a situação pode apagar nota/data/página: avisar antes */
   if (existing && existing.status !== state.formStatus){
     const losses = [];
     if (state.formStatus === 'quero' && existing.rating != null) losses.push('a nota');
-    if (state.formStatus !== 'lido' && existing.finishedDate) losses.push('a data de término');
-    if (state.formStatus !== 'lendo' && existing.currentPage) losses.push('a página atual');
+    if (state.formStatus !== 'lido' && existing.finishedDate &&
+        !(state.formStatus === 'lendo' && existing.status === 'lido'))
+      losses.push('a data de término');
+    if (!['lendo','pausado','abandonei'].includes(state.formStatus) && existing.currentPage)
+      losses.push('a página atual');
     if (losses.length && !confirm(
       `Mudar para “${STATUS[state.formStatus]}” apaga ${losses.join(', ')} deste livro. Continuar?`))
       return;
   }
-  const book = sanitizeBook({
+  /* relendo pelo formulário: leitura anterior vai pro histórico */
+  let readings = existing ? [...(existing.readings || [])] : [];
+  if (existing && existing.status === 'lido' && state.formStatus === 'lendo' &&
+      (existing.startedDate || existing.finishedDate))
+    readings.push({ started: existing.startedDate || '',
+                    finished: existing.finishedDate || '' });
+  let book = sanitizeBook({
     id: existing?.id, title, author: $('f-author').value, status: state.formStatus,
     rating: ratingRaw, genres: state.formGenres, pages, currentPage: current,
+    startedDate: $('f-started').value ||
+      (state.formStatus === 'lendo' && existing?.status !== 'lendo' ? localDateStr() : ''),
     finishedDate: $('f-finished').value, comment: $('f-comment').value,
     publisher: $('f-publisher').value, year: $('f-year').value, isbn: $('f-isbn').value,
     coverData: state.formCoverData, coverUrl: state.formCoverUrl,
+    readings, readingLog: existing?.readingLog || [],
+    queuePos: existing?.queuePos ?? null,
+    tags: $('f-tags').value, series: $('f-series').value,
+    seriesVolume: $('f-volume').value, format: $('f-format').value,
+    owned: $('f-owned').value === 'sim' ? true : $('f-owned').value === 'nao' ? false : null,
+    location: $('f-location').value, loanTo: $('f-loanto').value,
+    loanSince: $('f-loansince').value, synopsis: $('f-synopsis').value,
+    olKey: state.formOlKey,
     createdAt: existing?.createdAt
   });
+  /* página atual nova alimenta o diário de leitura */
+  if (['lendo','pausado'].includes(book.status) && current != null &&
+      current !== (existing?.currentPage ?? null))
+    book = { ...logReading({ ...book, currentPage: existing?.currentPage ?? null }, current),
+             status: book.status };
   book.updatedAt = new Date().toISOString();
   /* duplicado no cadastro manual (ISBN ou título+autor) */
   const dupKey = dedupeKey(book), dupTa = titleAuthorKey(book);
@@ -794,9 +1365,9 @@ $('book-form').addEventListener('submit', async e => {
   if (dup && !confirm(
     `Já existe “${dup.title}”${dup.author ? ' de ' + dup.author : ''} na biblioteca. Salvar mesmo assim, como outro livro?`))
     return;
-  const newBooks = existing
+  const newBooks = renumberQueue(existing
     ? state.books.map(x => x.id === existing.id ? book : x)
-    : [book, ...state.books];
+    : [book, ...state.books]);
   state.tab = book.status;
   if (await commitBooks(newBooks)){
     closeSheet('form-backdrop');
@@ -856,7 +1427,7 @@ async function searchCandidates(title, author, isbn){
       pages: d.number_of_pages_median || null,
       publisher: (d.publisher || [])[0] || '',
       isbn: (d.isbn || []).find(i => normalizeIsbn(i).length === 13) || (d.isbn || [])[0] || '',
-      genres: mapSubjects(d.subject),
+      genres: mapSubjects(d.subject), olKey: /^\/works\/OL\d+W$/.test(d.key || '') ? d.key : '',
       languages: d.language || [], editions: d.edition_count || 0
     }));
   };
@@ -932,6 +1503,15 @@ $('btn-search-cover').onclick = async () => {
       if (c.publisher) $('f-publisher').value = c.publisher;
       if (c.year) $('f-year').value = c.year;
       if (c.isbn) $('f-isbn').value = c.isbn;
+      if (c.olKey) state.formOlKey = c.olKey;
+      if (!$('f-synopsis').value.trim() && (c.olKey || c.isbn)){
+        fetchSynopsis({ olKey: c.olKey || '', isbn: c.isbn || '' }).then(found => {
+          if (found && !$('f-synopsis').value.trim()){
+            $('f-synopsis').value = found.synopsis;
+            state.formOlKey = found.olKey;
+          }
+        });
+      }
       state.formGenres = state.formGenres.filter(g =>
         !state.formCandidateGenres.some(x => normalize(x) === normalize(g)));
       for (const g of c.genres)
@@ -956,14 +1536,14 @@ $('btn-search-cover').onclick = async () => {
 
 /* ---------- estatísticas, backup e importação ---------- */
 function renderStats(){
-  const counts = { lido:0, lendo:0, quero:0 };
+  const counts = { lido:0, lendo:0, quero:0, pausado:0, abandonei:0 };
   let pagesRead = 0, pagesTotal = 0, ratingSum = 0, ratingCount = 0, best = null;
   const byGenre = new Map(), byAuthor = new Map();
   for (const b of state.books){
     counts[b.status]++;
     if (b.pages) pagesTotal += b.pages;
-    if (b.status === 'lido' && b.pages) pagesRead += b.pages;
-    if (b.status === 'lendo' && b.currentPage) pagesRead += b.currentPage;
+    if (b.status === 'lido' && b.pages) pagesRead += b.pages * Math.max(1, readCount(b));
+    if ((b.status === 'lendo' || b.status === 'pausado') && b.currentPage) pagesRead += b.currentPage;
     if (b.rating != null){
       ratingSum += b.rating; ratingCount++;
       if (!best || b.rating > best.rating) best = b;
@@ -988,23 +1568,51 @@ function renderStats(){
       `<div class="bar-row"><span>${esc(e.label)}</span><span class="bar-track"><div style="width:${Math.round(e.n/max*100)}%"></div></span><span>${e.n}</span></div>`).join('')
       || '<p class="hint">Nada por aqui ainda.</p>';
   };
+  const year = new Date().getFullYear();
+  const goal = goalProgress(state.books, state.goal, year);
+  const diary = diaryStats(state.books);
+  const months = monthlyFinished(state.books, year);
+  const maxMonth = Math.max(1, ...months);
+  const monthNames = ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+  const dist = ratingDistribution(state.books);
+  const maxDist = Math.max(1, ...dist);
+  const lent = state.books.filter(b => b.loanTo);
+  const goalHtml = (goal.goalBooks || goal.goalPages) ? `
+    <h3>Meta de ${year}</h3>
+    ${goal.goalBooks ? `<div>${goal.booksDone} de ${goal.goalBooks} livros (${goal.booksPct}%)</div>
+      <div class="goal-bar"><div style="width:${goal.booksPct}%"></div></div>` : ''}
+    ${goal.goalPages ? `<div>${goal.pagesDone.toLocaleString('pt-BR')} de ${goal.goalPages.toLocaleString('pt-BR')} páginas (${goal.pagesPct}%)</div>
+      <div class="goal-bar"><div style="width:${goal.pagesPct}%"></div></div>` : ''}`
+    : '<p class="hint">Defina uma meta do ano aqui embaixo e acompanhe o progresso.</p>';
   $('stats-content').innerHTML = `
     <div class="stat-grid">
       <div class="stat"><div class="n">${counts.lido}</div><div class="l">livros lidos</div></div>
       <div class="stat"><div class="n">${counts.lendo}</div><div class="l">lendo agora</div></div>
       <div class="stat"><div class="n">${counts.quero}</div><div class="l">quero ler</div></div>
+      <div class="stat"><div class="n">${counts.pausado + counts.abandonei}</div><div class="l">pausados/abandonados</div></div>
       <div class="stat"><div class="n">${pagesRead.toLocaleString('pt-BR')}</div><div class="l">páginas lidas</div></div>
       <div class="stat"><div class="n">${ratingCount ? fmtRating(ratingSum/ratingCount) : '—'}</div><div class="l">nota média</div></div>
-      <div class="stat"><div class="n">${pagesTotal.toLocaleString('pt-BR')}</div><div class="l">páginas no acervo</div></div>
+      <div class="stat"><div class="n">${diary.streak ? '🔥 ' + diary.streak : '—'}</div><div class="l">dias seguidos lendo</div></div>
+      <div class="stat"><div class="n">${diary.pagesPerDay ? String(diary.pagesPerDay).replace('.', ',') : '—'}</div><div class="l">páginas/dia (30 dias)</div></div>
     </div>
+    ${goalHtml}
     ${best ? `<p class="hint">Maior nota: <strong>${esc(best.title)}</strong> (${fmtRating(best.rating)})</p>` : ''}
+    ${lent.length ? `<h3>Emprestados (${lent.length})</h3>` + lent.map(b =>
+      `<div class="bar-row"><span>${esc(b.title)}</span><span>${esc(b.loanTo)}${b.loanSince ? ' desde ' + fmtDate(b.loanSince) : ''}</span><span></span></div>`).join('') : ''}
+    <h3>Livros terminados por mês em ${year}</h3>
+    <div class="month-chart">${months.map((n, i) =>
+      `<div class="m"><span class="mv">${n || ''}</span><div class="bar" style="height:${Math.max(2, Math.round(n / maxMonth * 62))}px"></div><span class="ml">${monthNames[i]}</span></div>`).join('')}</div>
+    <h3>Distribuição de notas</h3>
+    ${dist.map((n, nota) => n ? `<div class="bar-row"><span>Nota ${nota}</span><span class="bar-track"><div style="width:${Math.round(n/maxDist*100)}%"></div></span><span>${n}</span></div>` : '').join('') || '<p class="hint">Nenhuma nota ainda.</p>'}
     <h3>Por gênero (lidos e lendo)</h3>${bars(byGenre)}
     <h3>Por autor (lidos e lendo)</h3>${bars(byAuthor)}`;
+  $('goal-books').value = state.goal.books || '';
+  $('goal-pages').value = state.goal.pages || '';
 }
 function backupJson(){
   return JSON.stringify({
-    app: 'meus-livros', version: 1, exportedAt: new Date().toISOString(),
-    books: state.books
+    app: 'meus-livros', version: 2, exportedAt: new Date().toISOString(),
+    goal: state.goal, books: state.books
   }, null, 2);
 }
 $('btn-export').onclick = async () => {
@@ -1059,7 +1667,7 @@ async function handleImportFile(file, mode){
     if (!Array.isArray(data) && data.app && data.app !== 'meus-livros' &&
         !confirm('Este arquivo não parece ser do Meus Livros. Importar mesmo assim?'))
       return;
-    if (!Array.isArray(data) && Number(data.version) > 1 &&
+    if (!Array.isArray(data) && Number(data.version) > 2 &&
         !confirm('Este backup é de uma versão mais nova do app; alguns campos podem não entrar. Continuar?'))
       return;
     if (mode === 'replace'){
@@ -1071,9 +1679,16 @@ async function handleImportFile(file, mode){
     }
     const result = mode === 'replace'
       ? replaceBooks(list) : mergeBooks(state.books, list);
+    result.books = renumberQueue(result.books);
     if (!(await commitBooks(result.books))){
       out.textContent = 'Não consegui gravar a importação no aparelho — nada mudou.';
       return;
+    }
+    if (!Array.isArray(data) && data.goal &&
+        (mode === 'replace' || !state.goal.books && !state.goal.pages)){
+      state.goal = { books: parseIntOrNull(data.goal.books),
+                     pages: parseIntOrNull(data.goal.pages) };
+      await persistSettings();
     }
     renderStats();
     out.textContent = (mode === 'replace'
@@ -1096,10 +1711,62 @@ $('restore-input').addEventListener('change', async e => {
   const file = e.target.files[0]; e.target.value = '';
   if (file) await handleImportFile(file, 'replace');
 });
+$('csv-input').addEventListener('change', async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  const out = $('import-result');
+  try {
+    if (file.size > MAX_IMPORT_BYTES) throw new Error('arquivo grande demais (máx. 25 MB)');
+    const parsed = csvToBooks(await file.text());
+    if (!parsed || !parsed.books.length)
+      throw new Error('não reconheci as colunas — precisa ser o CSV exportado do Goodreads ou compatível (Skoob)');
+    if (parsed.books.length > MAX_IMPORT_BOOKS)
+      throw new Error('lista grande demais (máx. ' + MAX_IMPORT_BOOKS + ' livros)');
+    const result = mergeBooks(state.books, parsed.books);
+    result.books = renumberQueue(result.books);
+    if (!(await commitBooks(result.books))){
+      out.textContent = 'Não consegui gravar a importação no aparelho — nada mudou.';
+      return;
+    }
+    renderStats();
+    out.textContent = `CSV do ${parsed.source} importado: ${result.added} livro(s) novo(s), ` +
+      `${result.merged} já existia(m) e foi/foram completado(s)` +
+      (result.ignored + parsed.ignored ? `, ${result.ignored + parsed.ignored} ignorado(s)` : '') +
+      (result.warnings ? `, ${result.warnings} campo(s) suspeito(s) ajustado(s)` : '') + '.';
+    toast('Importação do CSV concluída, sem duplicar.');
+  } catch(err){
+    out.textContent = 'Não consegui importar o CSV: ' + err.message + '.';
+  }
+});
+$('btn-export-csv').onclick = async () => {
+  const name = 'meus-livros-' + localDateStr() + '.csv';
+  const content = booksToCsv(state.books);
+  if (window.AndroidBridge && AndroidBridge.saveFile){
+    AndroidBridge.saveFile(name, content);
+    return;
+  }
+  const file = new File([content], name, { type: 'text/csv' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })){
+    try { await navigator.share({ files: [file], title: 'Meus Livros (CSV)' }); return; }
+    catch(e){ if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast('CSV exportado.');
+};
+$('btn-goal').onclick = async () => {
+  state.goal = { books: parseIntOrNull($('goal-books').value),
+                 pages: parseIntOrNull($('goal-pages').value) };
+  await persistSettings();
+  renderStats();
+  toast(state.goal.books || state.goal.pages ? 'Meta salva. Boa leitura! 🎯' : 'Meta apagada.');
+};
 
 /* ---------- controles principais ---------- */
 for (const btn of $('tabs').children) btn.onclick = () => {
-  state.tab = btn.dataset.tab; state.genre = ''; render(); persistSettings();
+  state.tab = btn.dataset.tab; state.genre = ''; state.tag = ''; render(); persistSettings();
 };
 for (const btn of $('view-seg').children) btn.onclick = () => {
   state.view = btn.dataset.view; render(); persistSettings();
@@ -1125,6 +1792,62 @@ $('btn-banner-snooze').onclick = async () => {
   await persistSettings(); render();
 };
 $('sort').addEventListener('change', e => { state.sort = e.target.value; render(); persistSettings(); });
+
+/* ---------- roleta ---------- */
+let rouletteCurrent = null;
+function rouletteOptions(){
+  return { genre: $('roulette-genre').value,
+           maxPages: parseIntOrNull($('roulette-maxpages').value) };
+}
+function spinRoulette(){
+  const pool = roulettePool(state.books, rouletteOptions());
+  const box = $('roulette-result');
+  $('btn-roulette-start').hidden = true;
+  if (!pool.length){
+    box.innerHTML = '<p class="hint">Nenhum livro do Quero ler passa nesses filtros. Afrouxa o filtro ou adiciona livros à lista.</p>';
+    rouletteCurrent = null;
+    return;
+  }
+  const winner = roulettePick(state.books, rouletteOptions());
+  box.classList.add('spinning');
+  let ticks = 0;
+  const timer = setInterval(() => {
+    const show = ticks >= 9 ? winner : pool[Math.floor(Math.random() * pool.length)];
+    box.innerHTML = coverHtml(show, true) +
+      `<div class="r-title">${esc(show.title)}</div><div class="card-author">${esc(show.author)}${show.pages ? ' · ' + show.pages + ' pág.' : ''}</div>`;
+    if (++ticks > 9){
+      clearInterval(timer);
+      box.classList.remove('spinning');
+      rouletteCurrent = winner;
+      $('btn-roulette-start').hidden = false;
+    }
+  }, 110);
+}
+$('btn-roulette').onclick = () => {
+  const genres = [...new Set(state.books.filter(b => b.status === 'quero')
+    .flatMap(b => b.genres || []))].sort();
+  $('roulette-genre').innerHTML = '<option value="">Qualquer</option>' +
+    genres.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+  if (state.genre) $('roulette-genre').value = state.genre;
+  openSheet('roulette-backdrop');
+  spinRoulette();
+};
+$('btn-roulette-again').onclick = spinRoulette;
+$('btn-roulette-start').onclick = async () => {
+  if (!rouletteCurrent) return;
+  const id = rouletteCurrent.id;
+  const updated = state.books.map(x => x.id === id
+    ? { ...x, status: 'lendo', queuePos: null,
+        startedDate: x.startedDate || localDateStr(),
+        updatedAt: new Date().toISOString() } : x);
+  state.tab = 'lendo';
+  closeSheet('roulette-backdrop');
+  if (await commitBooks(renumberQueue(updated))){
+    await persistSettings();
+    toast('Boa leitura! 📖');
+    openDetail(id);
+  }
+};
 
 /* ---------- início ---------- */
 (async function init(){
@@ -1170,7 +1893,9 @@ $('sort').addEventListener('change', e => { state.sort = e.target.value; render(
     if (['classica','noturna','editorial'].includes(settings.theme)) state.theme = settings.theme;
     if (['capas','grade','planilha'].includes(settings.view)) state.view = settings.view;
     if (settings.sort) state.sort = settings.sort;
-    if (['lido','lendo','quero'].includes(settings.tab)) state.tab = settings.tab;
+    if (['lido','lendo','quero','pausado','abandonei'].includes(settings.tab)) state.tab = settings.tab;
+    if (settings.goal) state.goal = { books: parseIntOrNull(settings.goal.books),
+      pages: parseIntOrNull(settings.goal.pages) };
     if (settings.lastBackupAt) state.lastBackupAt = settings.lastBackupAt;
     if (settings.backupSnoozeUntil) state.backupSnoozeUntil = settings.backupSnoozeUntil;
   }

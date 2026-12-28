@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Meus Livros</title>
-<meta name="description" content="Minha biblioteca pessoal: livros lidos, lendo e quero ler.">
+<meta name="description" content="Minha biblioteca pessoal: lidos, lendo, quero ler, pausados e abandonados.">
 <meta name="theme-color" content="#8a5a2b">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
@@ -41,6 +41,8 @@
     <button data-tab="lido">Lidos <span class="count" id="count-lido"></span></button>
     <button data-tab="lendo">Lendo <span class="count" id="count-lendo"></span></button>
     <button data-tab="quero">Quero ler <span class="count" id="count-quero"></span></button>
+    <button data-tab="pausado">Pausado <span class="count" id="count-pausado"></span></button>
+    <button data-tab="abandonei">Abandonei <span class="count" id="count-abandonei"></span></button>
   </nav>
   <div class="search-row">
     <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar livro, autor, ISBN…" autocomplete="off" aria-label="Buscar na biblioteca"></label>
@@ -51,9 +53,16 @@
       <option value="nota">Nota</option>
       <option value="paginas">Páginas</option>
       <option value="data">Data</option>
+      <option value="fila">Fila (prioridade)</option>
+      <option value="serie">Série</option>
     </select>
   </div>
   <div class="chips" id="genre-chips"></div>
+  <div class="chips" id="tag-chips"></div>
+  <div class="queue-row" id="queue-row" hidden>
+    <button class="btn small primary" id="btn-roulette">🎲 O que ler agora?</button>
+    <span class="hint">Sorteia do Quero ler (topo da fila tem mais chance). Ordene a fila no detalhe de cada livro.</span>
+  </div>
   <div class="segmented views" id="view-seg">
     <button data-view="capas">Capas</button>
     <button data-view="grade">Grade</button>
@@ -102,6 +111,8 @@
           <button type="button" data-status="lido">Lido</button>
           <button type="button" data-status="lendo">Lendo</button>
           <button type="button" data-status="quero">Quero ler</button>
+          <button type="button" data-status="pausado">Pausado</button>
+          <button type="button" data-status="abandonei">Abandonei</button>
         </div>
       </div>
       <div class="grid2">
@@ -109,6 +120,7 @@
         <label class="field">Total de páginas<input id="f-pages" inputmode="numeric" placeholder="Ex.: 320"></label>
         <label class="field" id="wrap-current">Página atual<input id="f-current" inputmode="numeric" placeholder="Ex.: 128"></label>
         <label class="field" id="wrap-finished">Terminei em<input id="f-finished" type="date"></label>
+        <label class="field" id="wrap-started">Comecei em<input id="f-started" type="date"></label>
       </div>
       <div class="progress-line" id="progress-line" hidden>
         <div class="progress-bar"><div id="progress-fill"></div></div><span id="progress-text"></span>
@@ -116,6 +128,24 @@
       <div class="field"><span>Gêneros</span><div class="chips wrap" id="genre-picker"></div>
         <div class="inline-add"><input id="custom-genre" placeholder="Gênero personalizado"><button type="button" class="btn small" id="btn-add-genre">Adicionar</button></div>
       </div>
+      <div class="grid2">
+        <label class="field">Série<input id="f-series" placeholder="Ex.: Crônicas de Duna" list="series-list" autocomplete="off"><datalist id="series-list"></datalist></label>
+        <label class="field">Volume nº<input id="f-volume" inputmode="decimal" placeholder="Ex.: 1 ou 1,5"></label>
+      </div>
+      <label class="field">Etiquetas (separadas por vírgula)<input id="f-tags" placeholder="Ex.: favorito, emprestar, reler" autocomplete="off"></label>
+      <div class="grid2">
+        <label class="field">Formato<select id="f-format">
+          <option value="">—</option><option value="fisico">Físico</option>
+          <option value="ebook">Ebook</option><option value="audiobook">Audiobook</option>
+        </select></label>
+        <label class="field">Tenho o livro?<select id="f-owned">
+          <option value="">—</option><option value="sim">Tenho</option><option value="nao">Não tenho</option>
+        </select></label>
+        <label class="field">Onde está (estante/prateleira)<input id="f-location" placeholder="Ex.: estante da sala, prateleira 2"></label>
+        <label class="field">Emprestei para<input id="f-loanto" placeholder="Nome de quem pegou"></label>
+        <label class="field">Emprestado desde<input id="f-loansince" type="date"></label>
+      </div>
+      <label class="field">Sinopse<textarea id="f-synopsis" rows="3" placeholder="Vem da Open Library ao buscar, ou escreva a sua."></textarea></label>
       <label class="field">Comentário / resenha curta<textarea id="f-comment" rows="3"></textarea></label>
       <div class="grid2">
         <label class="field">Editora<input id="f-publisher"></label>
@@ -149,15 +179,40 @@
     <button class="sheet-close" data-close="stats-backdrop" aria-label="Fechar">×</button>
     <h2>Estatísticas</h2>
     <div id="stats-content"></div>
+    <h3>Meta de leitura do ano</h3>
+    <div class="grid2">
+      <label class="field">Livros no ano<input id="goal-books" inputmode="numeric" placeholder="Ex.: 30"></label>
+      <label class="field">Páginas no ano<input id="goal-pages" inputmode="numeric" placeholder="Ex.: 8000"></label>
+    </div>
+    <button class="btn" id="btn-goal">Salvar meta</button>
     <h3>Backup e importação</h3>
-    <p class="hint">O backup é um arquivo JSON com os livros e as capas, igual no Android e no iPhone. <strong>Importar juntando</strong> soma com o acervo atual sem duplicar (pelo ISBN ou título+autor) e sem apagar sua nota/comentário — serve também pra lista em lote. <strong>Restaurar substituindo</strong> troca o acervo inteiro pelo arquivo (com confirmação), pra voltar a um backup ou trocar de aparelho.</p>
+    <p class="hint">O backup é um arquivo JSON com os livros, capas e meta do ano, igual no Android e no iPhone. O CSV do Goodreads/Skoob entra juntando, sem duplicar. <strong>Importar juntando</strong> soma com o acervo atual sem duplicar (pelo ISBN ou título+autor) e sem apagar sua nota/comentário — serve também pra lista em lote. <strong>Restaurar substituindo</strong> troca o acervo inteiro pelo arquivo (com confirmação), pra voltar a um backup ou trocar de aparelho.</p>
     <div class="stack">
       <button class="btn primary" id="btn-export">Exportar backup</button>
       <label class="btn file-btn center">Importar juntando (sem duplicar)<input type="file" id="import-input" accept=".json,application/json" hidden></label>
       <label class="btn file-btn center danger-outline">Restaurar substituindo tudo<input type="file" id="restore-input" accept=".json,application/json" hidden></label>
+      <label class="btn file-btn center">Importar CSV (Goodreads / Skoob)<input type="file" id="csv-input" accept=".csv,text/csv" hidden></label>
+      <button class="btn" id="btn-export-csv">Exportar CSV (planilha)</button>
       <p class="hint" id="import-result"></p>
     </div>
     <p class="hint">Seus livros ficam só neste aparelho, sem conta e sem nuvem. Guarde o backup num lugar seguro de vez em quando.</p>
+  </section>
+</div>
+
+<!-- Roleta -->
+<div class="sheet-backdrop" id="roulette-backdrop" hidden>
+  <section class="sheet" role="dialog" aria-modal="true">
+    <button class="sheet-close" data-close="roulette-backdrop" aria-label="Fechar">×</button>
+    <h2>O que ler agora? 🎲</h2>
+    <div class="grid2">
+      <label class="field">Até quantas páginas?<input id="roulette-maxpages" inputmode="numeric" placeholder="Sem limite"></label>
+      <label class="field">Gênero<select id="roulette-genre"><option value="">Qualquer</option></select></label>
+    </div>
+    <div id="roulette-result" class="roulette-result"></div>
+    <div class="form-actions">
+      <button class="btn" id="btn-roulette-again">Sortear de novo</button><span class="spacer"></span>
+      <button class="btn primary" id="btn-roulette-start" hidden>Começar este</button>
+    </div>
   </section>
 </div>
 
