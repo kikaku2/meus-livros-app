@@ -15,15 +15,61 @@ function normalize(s){
 function normalizeIsbn(s){ return String(s == null ? '' : s).replace(/[^0-9Xx]/g,'').toUpperCase(); }
 function parseRating(v){
   if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'string' && !/^\s*\d{1,2}([.,]\d+)?\s*$/.test(v)) return null;
   const n = typeof v === 'number' ? v : parseFloat(String(v).replace(',','.'));
   if (!isFinite(n) || n < 0 || n > 10) return null;
   return Math.round(n * 10) / 10;
 }
+function escHtml(s){
+  return String(s ?? '').replace(/[&<>"']/g, c =>
+    ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+/* Data local AAAA-MM-DD (toISOString é UTC: depois das 21h no Brasil
+   já seria "amanhã"). */
+function localDateStr(d){
+  const x = d ? new Date(d) : new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return x.getFullYear() + '-' + pad(x.getMonth() + 1) + '-' + pad(x.getDate());
+}
+function isValidDateStr(s){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  if (!m) return false;
+  const y = +m[1], mo = +m[2], d = +m[3];
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, mo - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === mo - 1 && dt.getDate() === d;
+}
+/* Capa vinda de fora: só https e data URL raster com teto — fecha
+   javascript:/data:image/svg+xml (XSS) via arquivo importado. */
+const MAX_COVER_DATA = 2000000;
+function validCoverUrl(u){
+  const s = String(u || '').trim();
+  return /^https:\/\/[^\s"'<>]+$/i.test(s) ? s : '';
+}
+function validCoverData(u){
+  const s = typeof u === 'string' ? u : '';
+  return s.length <= MAX_COVER_DATA &&
+    /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/.test(s) ? s : '';
+}
+/* ISBN canônico: ISBN-10 vira ISBN-13 (978 + dígito verificador),
+   para a mesma edição não duplicar entre formatos. */
+function isbnCanonical(s){
+  const raw = normalizeIsbn(s);
+  if (/^97[89]\d{10}$/.test(raw)) return raw;
+  if (/^\d{9}[\dX]$/.test(raw)){
+    const core = '978' + raw.slice(0, 9);
+    let sum = 0;
+    for (let i = 0; i < 12; i++) sum += Number(core[i]) * (i % 2 ? 3 : 1);
+    return core + String((10 - (sum % 10)) % 10);
+  }
+  return '';
+}
 function fmtRating(n){ return n == null ? '—' : String(n.toFixed(1)).replace('.',','); }
 function parseIntOrNull(v){
   if (v === null || v === undefined || v === '') return null;
-  const n = parseInt(String(v).replace(/[^\d-]/g,''), 10);
-  return isFinite(n) && n > 0 ? n : null;
+  if (typeof v === 'string' && !/^\s*\d+\s*$/.test(v)) return null;
+  const n = typeof v === 'number' ? Math.trunc(v) : parseInt(String(v).trim(), 10);
+  return isFinite(n) && n > 0 && n <= 100000 ? n : null;
 }
 function progressPct(book){
   const total = parseIntOrNull(book.pages), cur = parseIntOrNull(book.currentPage);
@@ -31,29 +77,54 @@ function progressPct(book){
   return Math.max(0, Math.min(100, Math.round(cur / total * 100)));
 }
 function dedupeKey(book){
-  const isbn = normalizeIsbn(book.isbn);
-  if (isbn.length >= 10) return 'isbn:' + isbn;
+  const isbn = isbnCanonical(book.isbn);
+  if (isbn) return 'isbn:' + isbn;
+  /* Sem autor não mescla por título: livros diferentes com o mesmo
+     título (ex.: "1984" de outro autor) não podem virar um só. */
+  if (!normalize(book.author)) return '';
   return 'ta:' + normalize(book.title) + '|' + normalize(book.author);
 }
-function sanitizeBook(raw, now){
+function titleAuthorKey(book){
+  if (!normalize(book.author)) return '';
+  return 'ta:' + normalize(book.title) + '|' + normalize(book.author);
+}
+function sanitizeBook(raw, now, issues){
+  const warn = code => { if (issues) issues.push(code); };
   if (!raw || !String(raw.title || raw.name || '').trim()) return null;
-  const status = normalizeStatus(raw.status);
+  let status;
+  if (raw.status === undefined || raw.status === null || raw.status === '') status = 'lido';
+  else {
+    status = normalizeStatus(raw.status);
+    if (!status){ warn('status'); return null; }
+  }
+  const rawId = String(raw.id || '');
+  const rating = status === 'quero' ? null : parseRating(raw.rating);
+  if (status !== 'quero' && raw.rating !== undefined && raw.rating !== null &&
+      raw.rating !== '' && rating === null) warn('rating');
+  const finished = status === 'lido' && raw.finishedDate ? String(raw.finishedDate) : '';
+  if (finished && !isValidDateStr(finished)) warn('date');
+  const coverUrl = validCoverUrl(raw.coverUrl);
+  if (raw.coverUrl && !coverUrl) warn('cover');
+  const coverData = validCoverData(raw.coverData);
+  if (raw.coverData && !coverData) warn('cover');
+  const year = parseIntOrNull(raw.year);
   const b = {
-    id: String(raw.id || ('b' + Math.random().toString(36).slice(2,10) + Date.now().toString(36))),
-    title: String(raw.title || raw.name).trim(),
-    author: String(raw.author || '').trim(),
+    id: /^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId
+      : ('b' + Math.random().toString(36).slice(2,10) + Date.now().toString(36)),
+    title: String(raw.title || raw.name).trim().slice(0, 300),
+    author: String(raw.author || '').trim().slice(0, 200),
     status,
-    rating: status === 'quero' ? null : parseRating(raw.rating),
+    rating,
     genres: sanitizeGenres(raw.genres),
     pages: parseIntOrNull(raw.pages),
     currentPage: status === 'lendo' ? parseIntOrNull(raw.currentPage) : null,
-    finishedDate: status === 'lido' && /^\d{4}-\d{2}-\d{2}$/.test(raw.finishedDate || '') ? raw.finishedDate : '',
-    comment: String(raw.comment || '').trim(),
-    publisher: String(raw.publisher || '').trim(),
-    year: parseIntOrNull(raw.year),
-    isbn: String(raw.isbn || '').trim(),
-    coverUrl: String(raw.coverUrl || '').trim(),
-    coverData: typeof raw.coverData === 'string' && raw.coverData.startsWith('data:image/') ? raw.coverData : '',
+    finishedDate: finished && isValidDateStr(finished) ? finished : '',
+    comment: String(raw.comment || '').trim().slice(0, 5000),
+    publisher: String(raw.publisher || '').trim().slice(0, 200),
+    year: year && year <= 2100 ? year : null,
+    isbn: String(raw.isbn || '').trim().slice(0, 32),
+    coverUrl,
+    coverData,
     createdAt: raw.createdAt || now || new Date().toISOString(),
     updatedAt: raw.updatedAt || now || new Date().toISOString()
   };
@@ -65,7 +136,7 @@ function normalizeStatus(s){
   if (['lido','lidos','read','finished','terminado'].includes(n)) return 'lido';
   if (['lendo','reading','em leitura'].includes(n)) return 'lendo';
   if (['quero','quero ler','wishlist','want'].includes(n)) return 'quero';
-  return 'lido';
+  return null;
 }
 function sanitizeGenres(g){
   let arr = [];
@@ -73,12 +144,12 @@ function sanitizeGenres(g){
   else if (typeof g === 'string') arr = g.split(',');
   const out = [], seen = new Set();
   for (const item of arr){
-    const clean = String(item || '').trim();
+    const clean = String(item || '').trim().slice(0, 60);
     if (!clean) continue;
     const preset = GENRE_PRESETS.find(p => normalize(p) === normalize(clean));
     const val = preset || clean;
     const key = normalize(val);
-    if (!seen.has(key)){ seen.add(key); out.push(val); }
+    if (!seen.has(key) && out.length < 12){ seen.add(key); out.push(val); }
   }
   return out;
 }
@@ -86,21 +157,24 @@ function sanitizeGenres(g){
    nota/comentário existentes, situação só avança. */
 function mergeBooks(existing, incomingRaw){
   const books = existing.map(b => ({...b, genres:[...(b.genres||[])]}));
-  const byKey = new Map(), byTitleAuthor = new Map();
-  for (const b of books){
-    byKey.set(dedupeKey(b), b);
-    byTitleAuthor.set('ta:' + normalize(b.title) + '|' + normalize(b.author), b);
-  }
+  const byKey = new Map(), byTitleAuthor = new Map(), usedIds = new Set();
+  const index = b => {
+    const k = dedupeKey(b); if (k) byKey.set(k, b);
+    const ta = titleAuthorKey(b); if (ta) byTitleAuthor.set(ta, b);
+    usedIds.add(b.id);
+  };
+  for (const b of books) index(b);
   let added = 0, merged = 0, ignored = 0;
+  const issues = [];
   for (const raw of incomingRaw || []){
-    const inc = sanitizeBook(raw);
+    const inc = sanitizeBook(raw, undefined, issues);
     if (!inc){ ignored++; continue; }
-    const found = byKey.get(dedupeKey(inc)) ||
-      byTitleAuthor.get('ta:' + normalize(inc.title) + '|' + normalize(inc.author));
+    const k = dedupeKey(inc), ta = titleAuthorKey(inc);
+    const found = (k && byKey.get(k)) || (ta && byTitleAuthor.get(ta)) || null;
     if (!found){
-      books.push(inc); added++;
-      byKey.set(dedupeKey(inc), inc);
-      byTitleAuthor.set('ta:' + normalize(inc.title) + '|' + normalize(inc.author), inc);
+      if (usedIds.has(inc.id))
+        inc.id = 'b' + Math.random().toString(36).slice(2,10) + Date.now().toString(36);
+      books.push(inc); added++; index(inc);
       continue;
     }
     merged++;
@@ -120,8 +194,37 @@ function mergeBooks(existing, incomingRaw){
     if (found.status !== 'lendo') found.currentPage = null;
     if (found.status === 'quero'){ found.rating = null; found.finishedDate = ''; }
     found.updatedAt = new Date().toISOString();
+    index(found);
   }
-  return { books, added, merged, ignored };
+  return { books, added, merged, ignored, warnings: issues.length };
+}
+/* Restaurar backup: o acervo vira exatamente o do arquivo
+   (dedupe dentro do próprio arquivo, ids únicos). */
+function replaceBooks(incomingRaw){
+  const result = mergeBooks([], incomingRaw);
+  return { books: result.books, added: result.books.length,
+           merged: result.merged, ignored: result.ignored,
+           warnings: result.warnings };
+}
+/* Busca interna por tokens: "machado casmurro" acha Dom Casmurro;
+   inclui ISBN (só dígitos), editora e ano. */
+function bookMatchesSearch(book, query){
+  const tokens = normalize(query).split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const hay = normalize([book.title, book.author, book.comment, book.publisher,
+    book.year || '', ...(book.genres || [])].join(' '));
+  const isbnDigits = normalizeIsbn(book.isbn);
+  return tokens.every(t => hay.includes(t) ||
+    (isbnDigits && isbnDigits.includes(t.replace(/[^0-9x]/g, '')) && /\d/.test(t)));
+}
+/* Lembrete de backup: acervo não vazio e último backup há >30 dias
+   (ou nunca), respeitando o "agora não" (snooze). */
+function backupReminderDue(lastBackupAt, snoozeUntil, bookCount, now){
+  if (!bookCount) return false;
+  const t = now ? new Date(now).getTime() : Date.now();
+  if (snoozeUntil && new Date(snoozeUntil).getTime() > t) return false;
+  if (!lastBackupAt) return true;
+  return t - new Date(lastBackupAt).getTime() > 30 * 24 * 3600 * 1000;
 }
 function sortBooks(books, mode){
   const arr = [...books];
@@ -191,7 +294,7 @@ function canonicalTitle(s){
   return normalize(s).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean)
     .map(w => wordToDigit.get(w) || w).join(' ');
 }
-function candidateScore(c, wantedTitle){
+function candidateScore(c, wantedTitle, wantedAuthor){
   const wanted = canonicalTitle(wantedTitle);
   const got = canonicalTitle(c.title);
   let titleScore = 0;
@@ -202,14 +305,21 @@ function candidateScore(c, wantedTitle){
     const hits = gTokens.filter(t => wTokens.has(t)).length;
     titleScore = 2 * hits / Math.max(wTokens.size, gTokens.length);
   }
-  return titleScore + (c.coverUrl ? 2 : 0) +
+  /* Autor no ranking: ordem dos nomes não importa ("Musashi
+     Miyamoto" casa com "Miyamoto Musashi"). */
+  let authorScore = 0;
+  const wa = normalize(wantedAuthor).split(/\s+/).filter(t => t.length > 2);
+  const ga = new Set(normalize(c.author).split(/\s+/).filter(Boolean));
+  if (wa.length && ga.size)
+    authorScore = 3 * wa.filter(t => ga.has(t)).length / wa.length;
+  return titleScore + authorScore + (c.coverUrl ? 2 : 0) +
     ((c.languages || []).includes('por') ? 2 : 0) +
     Math.min(1, (c.editions || 0) / 50);
 }
 /* Junta listas de candidatos de várias consultas sem duplicar:
    mesma obra (título canônico + autor) vira um item só, preenchendo
    campos vazios e unindo idiomas/gêneros. */
-function mergeCandidates(lists, wantedTitle){
+function mergeCandidates(lists, wantedTitle, wantedAuthor){
   const byKey = new Map();
   for (const list of lists || []){
     for (const c of list || []){
@@ -229,24 +339,23 @@ function mergeCandidates(lists, wantedTitle){
     }
   }
   return [...byKey.values()]
-    .sort((a, b) => candidateScore(b, wantedTitle) - candidateScore(a, wantedTitle));
+    .sort((a, b) => candidateScore(b, wantedTitle, wantedAuthor) - candidateScore(a, wantedTitle, wantedAuthor));
 }
 /* Estratégias de consulta (objetos de parâmetros p/ search.json). */
-function buildSearchQueries(title, author){
+function buildSearchQueries(title, author, isbn){
   const variants = titleVariants(title);
   const queries = [], seen = new Set();
   const add = q => {
     const key = JSON.stringify(q);
-    if (!seen.has(key)){ seen.add(key); queries.push(q); }
+    if (!seen.has(key) && queries.length < 6){ seen.add(key); queries.push(q); }
   };
+  const isbnNorm = normalizeIsbn(isbn);
+  if (isbnNorm.length >= 10) add({ isbn: isbnNorm });
   for (const v of variants){
     if (author) add({ title: v, author });
     add({ title: v });
   }
-  if (author){
-    add({ q: title + ' ' + author });
-    for (const v of variants.slice(1)) add({ q: v + ' ' + author });
-  }
+  if (author) add({ q: title + ' ' + author });
   for (const v of variants) add({ q: v });
   return queries;
 }
@@ -255,10 +364,12 @@ function authorLastWord(author){
   return parts.length > 1 ? parts[parts.length - 1] : '';
 }
 if (typeof module !== 'undefined' && module.exports){
-  module.exports = { normalize, normalizeIsbn, parseRating, fmtRating, progressPct,
-    dedupeKey, sanitizeBook, mergeBooks, sortBooks, mapSubjects, GENRE_PRESETS,
+  module.exports = { normalize, normalizeIsbn, isbnCanonical, parseRating, fmtRating,
+    progressPct, dedupeKey, titleAuthorKey, sanitizeBook, normalizeStatus,
+    mergeBooks, replaceBooks, sortBooks, mapSubjects, GENRE_PRESETS,
     titleVariants, canonicalTitle, candidateScore, mergeCandidates,
-    buildSearchQueries, authorLastWord };
+    buildSearchQueries, authorLastWord, escHtml, localDateStr, isValidDateStr,
+    validCoverUrl, validCoverData, bookMatchesSearch, backupReminderDue };
 }
 
 /* ---------- app (navegador / WebView) ---------- */
@@ -267,48 +378,99 @@ const $ = id => document.getElementById(id);
 const state = {
   books: [], tab: 'lido', view: 'capas', theme: 'classica', sort: 'recentes',
   search: '', genre: '', editingId: null, formStatus: 'lido', formGenres: [],
-  formCoverData: '', formCoverUrl: ''
+  formCoverData: '', formCoverUrl: '', formCandidateGenres: [],
+  storageBlocked: false, lastBackupAt: '', backupSnoozeUntil: ''
 };
 
-/* armazenamento: IndexedDB com fallback localStorage */
+/* armazenamento: IndexedDB com fallback localStorage.
+   Leitura distingue "vazio" de "erro": erro NUNCA vira acervo vazio
+   silencioso (o próximo salvar sobrescreveria tudo). Há cópia
+   interna books.bak da última gravação boa para recuperar. */
 const store = {
-  db: null,
+  db: null, backend: 'local',
   open(){
     return new Promise(resolve => {
       if (!window.indexedDB) return resolve(false);
-      const req = indexedDB.open('meus-livros', 1);
+      let settled = false;
+      const done = ok => { if (!settled){ settled = true; resolve(ok); } };
+      const timer = setTimeout(() => done(false), 6000);
+      let req;
+      try { req = indexedDB.open('meus-livros', 1); }
+      catch(e){ clearTimeout(timer); return done(false); }
       req.onupgradeneeded = () => req.result.createObjectStore('kv');
-      req.onsuccess = () => { store.db = req.result; resolve(true); };
-      req.onerror = () => resolve(false);
+      req.onsuccess = () => { clearTimeout(timer); store.db = req.result; store.backend = 'idb'; done(true); };
+      req.onerror = () => { clearTimeout(timer); done(false); };
+      req.onblocked = () => { clearTimeout(timer); done(false); };
     });
   },
+  /* -> { ok, value } ; value null = chave inexistente (vazio de verdade) */
   async get(key){
     if (store.db) return new Promise(resolve => {
-      const r = store.db.transaction('kv').objectStore('kv').get(key);
-      r.onsuccess = () => resolve(r.result ?? null); r.onerror = () => resolve(null);
+      try {
+        const r = store.db.transaction('kv').objectStore('kv').get(key);
+        r.onsuccess = () => resolve({ ok: true, value: r.result ?? null });
+        r.onerror = () => resolve({ ok: false, value: null });
+      } catch(e){ resolve({ ok: false, value: null }); }
     });
-    try { const v = localStorage.getItem('meuslivros:' + key); return v ? JSON.parse(v) : null; }
-    catch(e){ return null; }
+    try {
+      const v = localStorage.getItem('meuslivros:' + key);
+      return { ok: true, value: v ? JSON.parse(v) : null };
+    } catch(e){ return { ok: false, value: null }; }
+  },
+  getLocal(key){
+    try {
+      const v = localStorage.getItem('meuslivros:' + key);
+      return v ? JSON.parse(v) : null;
+    } catch(e){ return null; }
   },
   async set(key, value){
     if (store.db) return new Promise(resolve => {
-      const tx = store.db.transaction('kv', 'readwrite');
-      tx.objectStore('kv').put(value, key);
-      tx.oncomplete = () => resolve(true); tx.onerror = () => resolve(false);
+      try {
+        const tx = store.db.transaction('kv', 'readwrite');
+        tx.objectStore('kv').put(value, key);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch(e){ resolve(false); }
     });
     try { localStorage.setItem('meuslivros:' + key, JSON.stringify(value)); return true; }
     catch(e){ return false; }
   }
 };
-async function persist(){
-  await store.set('books', state.books);
-  await store.set('settings', { theme: state.theme, view: state.view, sort: state.sort, tab: state.tab });
+let lastGoodBooks = null;
+async function persistBooks(){
+  if (state.storageBlocked){
+    toast('Armazenamento com problema: nada foi gravado. Feche e reabra o app; se persistir, restaure um backup.');
+    return false;
+  }
+  /* guarda a última versão boa antes de sobrescrever */
+  if (lastGoodBooks) await store.set('books.bak', lastGoodBooks);
+  const ok = await store.set('books', state.books);
+  if (ok) lastGoodBooks = JSON.parse(JSON.stringify(state.books));
+  else toast('Não consegui gravar no aparelho (espaço cheio?). Exporte um backup agora para não perder nada.');
+  return ok;
+}
+async function persistSettings(){
+  return store.set('settings', { theme: state.theme, view: state.view,
+    sort: state.sort, tab: state.tab, lastBackupAt: state.lastBackupAt,
+    backupSnoozeUntil: state.backupSnoozeUntil });
+}
+async function persist(){ const ok = await persistBooks(); await persistSettings(); return ok; }
+/* Troca o acervo e grava; se a gravação falhar, volta ao anterior
+   em vez de fingir que salvou. */
+async function commitBooks(newBooks){
+  const prev = state.books;
+  state.books = newBooks;
+  const ok = await persistBooks();
+  if (!ok) state.books = prev;
+  render();
+  return ok;
 }
 function toast(msg){
   const t = $('toast'); t.textContent = msg; t.hidden = false;
   clearTimeout(toast._h); toast._h = setTimeout(() => t.hidden = true, 3400);
 }
-function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+const esc = escHtml;
 function coverColor(title){
   let h = 0; for (const ch of normalize(title)) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return `linear-gradient(150deg, hsl(${h},42%,32%), hsl(${(h+40)%360},48%,18%))`;
@@ -316,7 +478,7 @@ function coverColor(title){
 function coverHtml(book, showScore){
   const src = book.coverData || book.coverUrl;
   const score = showScore && book.rating != null ? `<span class="score">${fmtRating(book.rating)}</span>` : '';
-  if (src) return `<div class="cover-wrap"><img class="cover-bg" src="${esc(src)}" alt=""><img class="cover-img" src="${esc(src)}" alt="Capa de ${esc(book.title)}" loading="lazy">${score}</div>`;
+  if (src) return `<div class="cover-wrap"><img class="cover-bg" src="${esc(src)}" alt="" loading="lazy" decoding="async"><img class="cover-img" src="${esc(src)}" alt="Capa de ${esc(book.title)}" loading="lazy" decoding="async" onerror="this.closest('.cover-wrap').classList.add('broken')"><div class="generated cover-fallback" style="background:${coverColor(book.title)}"><div class="g-title">${esc(book.title)}</div><div class="g-author">${esc(book.author)}</div></div>${score}</div>`;
   return `<div class="cover-wrap"><div class="generated" style="background:${coverColor(book.title)}"><div class="g-title">${esc(book.title)}</div><div class="g-author">${esc(book.author)}</div></div>${score}</div>`;
 }
 function metaLine(b){
@@ -332,10 +494,9 @@ function metaLine(b){
   return parts.join('<br>');
 }
 function visibleBooks(){
-  const q = normalize(state.search);
   let arr = state.books.filter(b => b.status === state.tab);
   if (state.genre) arr = arr.filter(b => (b.genres||[]).some(g => normalize(g) === normalize(state.genre)));
-  if (q) arr = arr.filter(b => [b.title, b.author, b.comment, ...(b.genres||[])].some(x => normalize(x).includes(q)));
+  if (state.search) arr = arr.filter(b => bookMatchesSearch(b, state.search));
   return sortBooks(arr, state.sort);
 }
 function render(){
@@ -366,13 +527,18 @@ function render(){
   const genreCounts = new Map();
   for (const b of state.books) if (b.status === state.tab)
     for (const g of b.genres || []) genreCounts.set(g, (genreCounts.get(g)||0)+1);
-  const chips = [`<button class="chip ${!state.genre?'on':''}" data-genre="">Todos</button>`];
+  const chips = [`<button class="chip ${!state.genre?'on':''}" data-genre="" aria-pressed="${!state.genre}">Todos</button>`];
   for (const [g,c] of [...genreCounts.entries()].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])))
-    chips.push(`<button class="chip ${normalize(state.genre)===normalize(g)?'on':''}" data-genre="${esc(g)}">${esc(g)} (${c})</button>`);
+    chips.push(`<button class="chip ${normalize(state.genre)===normalize(g)?'on':''}" data-genre="${esc(g)}" aria-pressed="${normalize(state.genre)===normalize(g)}">${esc(g)} (${c})</button>`);
+  const chipsScroll = $('genre-chips').scrollLeft;
   $('genre-chips').innerHTML = chips.join('');
+  $('genre-chips').scrollLeft = chipsScroll;
   for (const chip of $('genre-chips').children)
     chip.onclick = () => { state.genre = chip.dataset.genre; render(); };
 
+  const banner = $('backup-banner');
+  if (banner) banner.hidden = state.storageBlocked ||
+    !backupReminderDue(state.lastBackupAt, state.backupSnoozeUntil, state.books.length);
   const books = visibleBooks();
   const list = $('list');
   list.className = 'list ' + state.view;
@@ -392,14 +558,14 @@ function render(){
   }
   if (state.view === 'planilha'){
     list.innerHTML = `<div class="table-head"><span></span><span>Título · autor</span><span style="text-align:right">${state.tab==='lendo'?'Progresso':'Nota'}</span><span style="text-align:right">Páginas</span></div>` +
-      books.map(b => `<button class="row-line" data-id="${b.id}">${coverHtml(b,false)}
+      books.map(b => `<button class="row-line" data-id="${esc(b.id)}">${coverHtml(b,false)}
         <span><span class="row-title">${esc(b.title)}</span><br><span class="row-sub">${esc(b.author)}${b.genres?.length ? ' · ' + esc(b.genres.join(', ')) : ''}</span></span>
         <span class="row-num">${b.status==='lendo' ? (progressPct(b) != null ? progressPct(b)+'%' : '—') : fmtRating(b.rating)}</span>
         <span class="row-pages">${b.pages || '—'}</span></button>`).join('');
   } else {
     list.innerHTML = books.map(b => {
       const pct = b.status === 'lendo' ? progressPct(b) : null;
-      return `<button class="card" data-id="${b.id}">${coverHtml(b, true)}
+      return `<button class="card" data-id="${esc(b.id)}">${coverHtml(b, true)}
         <div class="card-title">${esc(b.title)}</div>
         <div class="card-author">${esc(b.author)}</div>
         ${state.view === 'capas' ? `<div class="card-meta">${metaLine(b)}</div>` : ''}
@@ -410,12 +576,34 @@ function render(){
   for (const el of list.querySelectorAll('[data-id]'))
     el.onclick = () => openDetail(el.dataset.id);
 }
-function openSheet(id){ $(id).hidden = false; }
-function closeSheet(id){ $(id).hidden = true; }
+const sheetStack = [];
+function openSheet(id){
+  $(id).hidden = false;
+  const i = sheetStack.indexOf(id);
+  if (i >= 0) sheetStack.splice(i, 1);
+  sheetStack.push(id);
+}
+function closeSheet(id){
+  $(id).hidden = true;
+  const i = sheetStack.indexOf(id);
+  if (i >= 0) sheetStack.splice(i, 1);
+}
+/* Chamado pelo botão voltar do Android (MainActivity) e pelo Esc. */
+window.__closeTopSheet = () => {
+  while (sheetStack.length){
+    const id = sheetStack[sheetStack.length - 1];
+    if (!$(id).hidden){ closeSheet(id); return true; }
+    sheetStack.pop();
+  }
+  return false;
+};
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') window.__closeTopSheet();
+});
 document.querySelectorAll('[data-close]').forEach(el =>
   el.addEventListener('click', () => closeSheet(el.dataset.close)));
 document.querySelectorAll('.sheet-backdrop').forEach(el =>
-  el.addEventListener('click', e => { if (e.target === el) el.hidden = true; }));
+  el.addEventListener('click', e => { if (e.target === el) closeSheet(el.id); }));
 
 /* ---------- detalhe ---------- */
 let detailId = null;
@@ -454,23 +642,39 @@ function openDetail(id){
   $('d-edit').onclick = () => { closeSheet('detail-backdrop'); openForm(b); };
   $('d-delete').onclick = () => deleteBook(b);
   $('d-move').onclick = async () => {
-    if (b.status === 'quero'){ b.status = 'lendo'; state.tab = 'lendo'; }
-    else if (b.status === 'lendo'){
-      b.status = 'lido'; b.currentPage = null;
-      if (!b.finishedDate) b.finishedDate = new Date().toISOString().slice(0,10);
+    const snapshot = JSON.parse(JSON.stringify(state.books));
+    const book = state.books.find(x => x.id === b.id);
+    if (book.status === 'quero'){ book.status = 'lendo'; state.tab = 'lendo'; }
+    else if (book.status === 'lendo'){
+      book.status = 'lido'; book.currentPage = null;
+      if (!book.finishedDate) book.finishedDate = localDateStr();
       state.tab = 'lido';
-      closeSheet('detail-backdrop'); await persist(); render();
-      toast('Parabéns! Quer dar a nota?'); openForm(b); return;
-    } else { b.status = 'lendo'; b.currentPage = null; state.tab = 'lendo'; }
-    b.updatedAt = new Date().toISOString();
-    closeSheet('detail-backdrop'); await persist(); render();
+      book.updatedAt = new Date().toISOString();
+      closeSheet('detail-backdrop');
+      if (await commitBooks(state.books)){
+        await persistSettings();
+        toast('Parabéns! Quer dar a nota?'); openForm(book);
+      } else { state.books = snapshot; render(); }
+      return;
+    } else {
+      if (book.finishedDate && !confirm(
+        'Ler de novo apaga a data em que você terminou (' +
+        book.finishedDate.split('-').reverse().join('/') + '). A nota fica. Continuar?'))
+        return;
+      book.status = 'lendo'; book.currentPage = null; book.finishedDate = '';
+      state.tab = 'lendo';
+    }
+    book.updatedAt = new Date().toISOString();
+    closeSheet('detail-backdrop');
+    if (await commitBooks(state.books)) await persistSettings();
+    else { state.books = snapshot; render(); }
   };
 }
 async function deleteBook(b){
   if (!confirm(`Apagar “${b.title}” da biblioteca?`)) return;
-  state.books = state.books.filter(x => x.id !== b.id);
   closeSheet('detail-backdrop'); closeSheet('form-backdrop');
-  await persist(); render(); toast('Livro apagado.');
+  if (await commitBooks(state.books.filter(x => x.id !== b.id)))
+    toast('Livro apagado.');
 }
 
 /* ---------- formulário ---------- */
@@ -512,6 +716,7 @@ function openForm(book){
   state.formGenres = book ? [...(book.genres||[])] : [];
   state.formCoverData = book ? (book.coverData||'') : '';
   state.formCoverUrl = book ? (book.coverUrl||'') : '';
+  state.formCandidateGenres = [];
   $('form-title').textContent = book ? 'Editar livro' : 'Novo livro';
   $('f-title').value = book?.title || '';
   $('f-author').value = book?.author || '';
@@ -560,7 +765,19 @@ $('book-form').addEventListener('submit', async e => {
   const current = parseIntOrNull($('f-current').value);
   if (current && pages && current > pages)
     return fail('A página atual não pode passar do total de páginas.');
+  if ($('f-finished').value && !isValidDateStr($('f-finished').value))
+    return fail('A data de término não é uma data válida.');
   const existing = state.books.find(x => x.id === state.editingId);
+  /* mudar a situação pode apagar nota/data/página: avisar antes */
+  if (existing && existing.status !== state.formStatus){
+    const losses = [];
+    if (state.formStatus === 'quero' && existing.rating != null) losses.push('a nota');
+    if (state.formStatus !== 'lido' && existing.finishedDate) losses.push('a data de término');
+    if (state.formStatus !== 'lendo' && existing.currentPage) losses.push('a página atual');
+    if (losses.length && !confirm(
+      `Mudar para “${STATUS[state.formStatus]}” apaga ${losses.join(', ')} deste livro. Continuar?`))
+      return;
+  }
   const book = sanitizeBook({
     id: existing?.id, title, author: $('f-author').value, status: state.formStatus,
     rating: ratingRaw, genres: state.formGenres, pages, currentPage: current,
@@ -570,12 +787,24 @@ $('book-form').addEventListener('submit', async e => {
     createdAt: existing?.createdAt
   });
   book.updatedAt = new Date().toISOString();
-  if (existing) state.books[state.books.indexOf(existing)] = book;
-  else state.books.unshift(book);
+  /* duplicado no cadastro manual (ISBN ou título+autor) */
+  const dupKey = dedupeKey(book), dupTa = titleAuthorKey(book);
+  const dup = state.books.find(x => x.id !== book.id &&
+    ((dupKey && dedupeKey(x) === dupKey) || (dupTa && titleAuthorKey(x) === dupTa)));
+  if (dup && !confirm(
+    `Já existe “${dup.title}”${dup.author ? ' de ' + dup.author : ''} na biblioteca. Salvar mesmo assim, como outro livro?`))
+    return;
+  const newBooks = existing
+    ? state.books.map(x => x.id === existing.id ? book : x)
+    : [book, ...state.books];
   state.tab = book.status;
-  closeSheet('form-backdrop');
-  await persist(); render();
-  toast(existing ? 'Livro atualizado.' : 'Livro adicionado à biblioteca.');
+  if (await commitBooks(newBooks)){
+    closeSheet('form-backdrop');
+    await persistSettings();
+    toast(existing ? 'Livro atualizado.' : 'Livro adicionado à biblioteca.');
+  } else {
+    fail('Não consegui gravar no aparelho. Exporte um backup e tente de novo.');
+  }
 });
 
 /* foto da galeria: reduz antes de guardar */
@@ -607,11 +836,17 @@ $('photo-input').addEventListener('change', async e => {
 });
 
 /* ---------- busca automática (Open Library, sem chave) ---------- */
-async function searchCandidates(title, author){
+async function searchCandidates(title, author, isbn){
   const fields = 'key,title,author_name,first_publish_year,cover_i,number_of_pages_median,publisher,isbn,subject,language,edition_count';
   const runQuery = async q => {
     const params = new URLSearchParams({ ...q, limit: '14', fields });
-    const res = await fetch('https://openlibrary.org/search.json?' + params.toString());
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    let res;
+    try {
+      res = await fetch('https://openlibrary.org/search.json?' + params.toString(),
+        { signal: ctrl.signal });
+    } finally { clearTimeout(timer); }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     return (data.docs || []).map(d => ({
@@ -625,22 +860,34 @@ async function searchCandidates(title, author){
       languages: d.language || [], editions: d.edition_count || 0
     }));
   };
-  const runAll = async queries => {
-    const settled = await Promise.allSettled(queries.map(runQuery));
-    const lists = settled.filter(s => s.status === 'fulfilled').map(s => s.value);
-    if (!lists.length && settled.length) throw settled[0].reason;
-    return lists;
+  /* em lotes de até 4; para na primeira leva com candidato bom */
+  const runStaged = async queries => {
+    const lists = [];
+    let failures = 0;
+    for (let i = 0; i < queries.length; i += 4){
+      const batch = queries.slice(i, i + 4);
+      const settled = await Promise.allSettled(batch.map(runQuery));
+      for (const r of settled){
+        if (r.status === 'fulfilled') lists.push(r.value);
+        else failures++;
+      }
+      const merged = mergeCandidates(lists, title, author);
+      const best = merged[0];
+      if (best && candidateScore(best, title, author) >= 6)
+        return { merged, failures, total: queries.length };
+    }
+    if (!lists.length && failures) throw new Error('todas as consultas falharam');
+    return { merged: mergeCandidates(lists, title, author),
+             failures, total: queries.length };
   };
-  let merged = mergeCandidates(
-    await runAll(buildSearchQueries(title, author)), title);
+  let result = await runStaged(buildSearchQueries(title, author, isbn));
   /* Autor em ordem trocada ("Musashi Miyamoto") pode zerar tudo:
      tenta só pelo último nome. */
   const last = authorLastWord(author);
-  if (!merged.length && last){
-    merged = mergeCandidates(
-      await runAll(buildSearchQueries(title, last)), title);
-  }
-  return merged.slice(0, 10);
+  if (!result.merged.length && last)
+    result = await runStaged(buildSearchQueries(title, last, isbn));
+  return { candidates: result.merged.slice(0, 10),
+           partial: result.failures > 0 };
 }
 async function coverUrlToData(url){
   const res = await fetch(url);
@@ -648,37 +895,52 @@ async function coverUrlToData(url){
   const blob = await res.blob();
   return fileToCoverData(blob);
 }
+const LANG_LABEL = { por:'Português', eng:'Inglês', spa:'Espanhol',
+  fre:'Francês', ger:'Alemão', ita:'Italiano', jpn:'Japonês' };
 $('btn-search-cover').onclick = async () => {
   const title = $('f-title').value.trim();
-  if (!title){ toast('Escreve o título primeiro, aí eu busco.'); $('f-title').focus(); return; }
+  const isbn = $('f-isbn').value.trim();
+  if (!title && !isbn){ toast('Escreve o título (ou o ISBN) primeiro, aí eu busco.'); $('f-title').focus(); return; }
   const btn = $('btn-search-cover');
   btn.disabled = true; btn.textContent = 'Buscando…';
   try {
-    const cands = await searchCandidates(title, $('f-author').value.trim());
+    const { candidates: cands, partial } =
+      await searchCandidates(title, $('f-author').value.trim(), isbn);
     if (!cands.length){
       toast('Não achei esse título. Dá pra usar foto da galeria ou a capa gerada.');
       return;
     }
-    $('cand-list').innerHTML = cands.map((c,i) => `
+    if (partial) toast('Parte da busca falhou (rede lenta?) — mostrando o que achei.');
+    $('cand-list').innerHTML = cands.map((c,i) => {
+      const langs = [...new Set((c.languages || [])
+        .map(l => LANG_LABEL[l]).filter(Boolean))].slice(0, 3).join(', ');
+      return `
       <button class="cand" data-i="${i}">${coverHtml({title:c.title, author:c.author, coverUrl:c.coverUrl}, false)}
         <span><span class="cand-title">${esc(c.title)}</span><br>
-        <span class="cand-meta">${esc(c.author)}${c.year ? ' · ' + c.year : ''}${c.pages ? ' · ' + c.pages + ' pág.' : ''}<br>
+        <span class="cand-meta">${esc(c.author)}${c.year ? ' · ' + c.year : ''}${c.pages ? ' · ' + c.pages + ' pág.' : ''}${langs ? ' · ' + esc(langs) : ''}<br>
         ${esc(c.publisher)}${c.genres.length ? '<br>' + esc(c.genres.join(' · ')) : ''}</span></span>
-      </button>`).join('');
+      </button>`;
+    }).join('');
     openSheet('cand-backdrop');
     for (const el of $('cand-list').children) el.onclick = async () => {
       const c = cands[Number(el.dataset.i)];
       closeSheet('cand-backdrop');
-      if (!$('f-author').value.trim() && c.author) $('f-author').value = c.author;
-      if (!$('f-pages').value && c.pages) $('f-pages').value = c.pages;
-      if (!$('f-publisher').value.trim() && c.publisher) $('f-publisher').value = c.publisher;
-      if (!$('f-year').value && c.year) $('f-year').value = c.year;
-      if (!$('f-isbn').value.trim() && c.isbn) $('f-isbn').value = c.isbn;
+      /* aplicar substitui os dados do candidato anterior (sem
+         acumular gêneros nem manter campo de outra edição) */
+      if (c.author) $('f-author').value = c.author;
+      if (c.pages) $('f-pages').value = c.pages;
+      if (c.publisher) $('f-publisher').value = c.publisher;
+      if (c.year) $('f-year').value = c.year;
+      if (c.isbn) $('f-isbn').value = c.isbn;
+      state.formGenres = state.formGenres.filter(g =>
+        !state.formCandidateGenres.some(x => normalize(x) === normalize(g)));
       for (const g of c.genres)
         if (!state.formGenres.some(x => normalize(x) === normalize(g))) state.formGenres.push(g);
-      renderGenrePicker(); updateProgressLine();
+      state.formCandidateGenres = [...c.genres];
+      renderGenrePicker(); updateProgressLine(); renderFormCover();
       if (c.coverUrl){
-        state.formCoverUrl = c.coverUrl; renderFormCover();
+        state.formCoverUrl = c.coverUrl; state.formCoverData = '';
+        renderFormCover();
         try { state.formCoverData = await coverUrlToData(c.coverUrl); }
         catch(e){ /* mantém a URL; a capa aparece com internet */ }
         renderFormCover();
@@ -686,7 +948,7 @@ $('btn-search-cover').onclick = async () => {
       toast('Dados preenchidos — confere e salva.');
     };
   } catch(err){
-    toast('A busca falhou (sem internet?). O cadastro segue normal sem ela.');
+    toast('A busca falhou (sem internet ou rede lenta?). O cadastro segue normal sem ela.');
   } finally {
     btn.disabled = false; btn.textContent = 'Buscar capa e dados';
   }
@@ -706,14 +968,24 @@ function renderStats(){
       ratingSum += b.rating; ratingCount++;
       if (!best || b.rating > best.rating) best = b;
     }
-    for (const g of b.genres || []) byGenre.set(g, (byGenre.get(g)||0)+1);
-    if (b.author) byAuthor.set(b.author, (byAuthor.get(b.author)||0)+1);
+    if (b.status !== 'quero'){
+      for (const g of b.genres || []){
+        const k = normalize(g);
+        const cur = byGenre.get(k) || { label: g, n: 0 };
+        cur.n++; byGenre.set(k, cur);
+      }
+      if (b.author){
+        const k = normalize(b.author);
+        const cur = byAuthor.get(k) || { label: b.author, n: 0 };
+        cur.n++; byAuthor.set(k, cur);
+      }
+    }
   }
   const bars = map => {
-    const entries = [...map.entries()].sort((a,b)=>b[1]-a[1]).slice(0,8);
-    const max = entries[0]?.[1] || 1;
-    return entries.map(([k,v]) =>
-      `<div class="bar-row"><span>${esc(k)}</span><span class="bar-track"><div style="width:${Math.round(v/max*100)}%"></div></span><span>${v}</span></div>`).join('')
+    const entries = [...map.values()].sort((a,b)=>b.n-a.n).slice(0,8);
+    const max = entries[0]?.n || 1;
+    return entries.map(e =>
+      `<div class="bar-row"><span>${esc(e.label)}</span><span class="bar-track"><div style="width:${Math.round(e.n/max*100)}%"></div></span><span>${e.n}</span></div>`).join('')
       || '<p class="hint">Nada por aqui ainda.</p>';
   };
   $('stats-content').innerHTML = `
@@ -726,8 +998,8 @@ function renderStats(){
       <div class="stat"><div class="n">${pagesTotal.toLocaleString('pt-BR')}</div><div class="l">páginas no acervo</div></div>
     </div>
     ${best ? `<p class="hint">Maior nota: <strong>${esc(best.title)}</strong> (${fmtRating(best.rating)})</p>` : ''}
-    <h3>Por gênero</h3>${bars(byGenre)}
-    <h3>Por autor</h3>${bars(byAuthor)}`;
+    <h3>Por gênero (lidos e lendo)</h3>${bars(byGenre)}
+    <h3>Por autor (lidos e lendo)</h3>${bars(byAuthor)}`;
 }
 function backupJson(){
   return JSON.stringify({
@@ -736,7 +1008,7 @@ function backupJson(){
   }, null, 2);
 }
 $('btn-export').onclick = async () => {
-  const name = 'meus-livros-backup-' + new Date().toISOString().slice(0,10) + '.json';
+  const name = 'meus-livros-backup-' + localDateStr() + '.json';
   const content = backupJson();
   if (window.AndroidBridge && AndroidBridge.saveFile){
     AndroidBridge.saveFile(name, content);
@@ -744,65 +1016,168 @@ $('btn-export').onclick = async () => {
   }
   const file = new File([content], name, { type: 'application/json' });
   if (navigator.canShare && navigator.canShare({ files: [file] })){
-    try { await navigator.share({ files: [file], title: 'Backup Meus Livros' }); return; }
-    catch(e){ if (e.name === 'AbortError') return; }
+    try {
+      await navigator.share({ files: [file], title: 'Backup Meus Livros' });
+      await markBackupDone();
+      return;
+    } catch(e){
+      if (e.name === 'AbortError'){
+        toast('Compartilhamento cancelado — nenhum backup foi salvo.');
+        return;
+      }
+    }
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(file); a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  await markBackupDone();
   toast('Backup exportado.');
 };
-window.__onSaveResult = ok => toast(ok ? 'Backup salvo.' : 'Backup não foi salvo.');
-$('import-input').addEventListener('change', async e => {
-  const file = e.target.files[0]; e.target.value = '';
-  if (!file) return;
+async function markBackupDone(){
+  state.lastBackupAt = new Date().toISOString();
+  state.backupSnoozeUntil = '';
+  await persistSettings();
+  render();
+}
+window.__onSaveResult = ok => {
+  if (ok){ markBackupDone(); toast('Backup salvo.'); }
+  else toast('Backup não foi salvo.');
+};
+const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
+const MAX_IMPORT_BOOKS = 5000;
+async function handleImportFile(file, mode){
+  const out = $('import-result');
   try {
+    if (file.size > MAX_IMPORT_BYTES)
+      throw new Error('arquivo grande demais (máx. 25 MB)');
     const data = JSON.parse(await file.text());
     const list = Array.isArray(data) ? data : (data.books || data.livros || []);
     if (!Array.isArray(list) || !list.length) throw new Error('vazio');
-    const result = mergeBooks(state.books, list);
-    state.books = result.books;
-    await persist(); render(); renderStats();
-    $('import-result').textContent =
-      `Pronto: ${result.added} livro(s) novo(s), ${result.merged} já existia(m) e foi/foram completado(s)` +
-      (result.ignored ? `, ${result.ignored} ignorado(s) sem título` : '') + '.';
-    toast('Importação concluída, sem duplicar.');
+    if (list.length > MAX_IMPORT_BOOKS)
+      throw new Error('lista grande demais (máx. ' + MAX_IMPORT_BOOKS + ' livros)');
+    if (!Array.isArray(data) && data.app && data.app !== 'meus-livros' &&
+        !confirm('Este arquivo não parece ser do Meus Livros. Importar mesmo assim?'))
+      return;
+    if (!Array.isArray(data) && Number(data.version) > 1 &&
+        !confirm('Este backup é de uma versão mais nova do app; alguns campos podem não entrar. Continuar?'))
+      return;
+    if (mode === 'replace'){
+      const valid = list.filter(x => x && String(x.title || x.name || '').trim()).length;
+      if (!confirm(`Substituir TODOS os ${state.books.length} livro(s) atuais pelos ${valid} do arquivo?\n\nO que está só neste aparelho e não está no arquivo será apagado.`))
+        return;
+      if (state.books.length && !confirm('Tem certeza? Essa troca não tem desfazer (só importando outro backup).'))
+        return;
+    }
+    const result = mode === 'replace'
+      ? replaceBooks(list) : mergeBooks(state.books, list);
+    if (!(await commitBooks(result.books))){
+      out.textContent = 'Não consegui gravar a importação no aparelho — nada mudou.';
+      return;
+    }
+    renderStats();
+    out.textContent = (mode === 'replace'
+      ? `Acervo substituído: ${result.books.length} livro(s) do arquivo`
+      : `Pronto: ${result.added} livro(s) novo(s), ${result.merged} já existia(m) e foi/foram completado(s)`) +
+      (result.ignored ? `, ${result.ignored} ignorado(s) (sem título ou situação inválida)` : '') +
+      (result.warnings ? `, ${result.warnings} campo(s) suspeito(s) ajustado(s) (nota/data/capa)` : '') + '.';
+    toast(mode === 'replace' ? 'Backup restaurado.' : 'Importação concluída, sem duplicar.');
   } catch(err){
-    $('import-result').textContent = 'Não consegui ler esse arquivo. Ele precisa ser o JSON de backup/lista do Meus Livros.';
+    out.textContent = 'Não consegui importar: ' +
+      (err.message && err.message !== 'vazio' ? err.message + '. ' : '') +
+      'O arquivo precisa ser o JSON de backup/lista do Meus Livros.';
   }
+}
+$('import-input').addEventListener('change', async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (file) await handleImportFile(file, 'merge');
+});
+$('restore-input').addEventListener('change', async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (file) await handleImportFile(file, 'replace');
 });
 
 /* ---------- controles principais ---------- */
 for (const btn of $('tabs').children) btn.onclick = () => {
-  state.tab = btn.dataset.tab; state.genre = ''; render(); persist();
+  state.tab = btn.dataset.tab; state.genre = ''; render(); persistSettings();
 };
 for (const btn of $('view-seg').children) btn.onclick = () => {
-  state.view = btn.dataset.view; render(); persist();
+  state.view = btn.dataset.view; render(); persistSettings();
 };
 for (const btn of $('theme-seg').children) btn.onclick = () => {
-  state.theme = btn.dataset.themeVal; render(); persist();
+  state.theme = btn.dataset.themeVal; render(); persistSettings();
 };
 $('btn-theme').onclick = () => { $('theme-row').hidden = !$('theme-row').hidden; };
 $('btn-stats').onclick = () => { renderStats(); $('import-result').textContent=''; openSheet('stats-backdrop'); };
 $('fab').onclick = () => openForm(null);
-$('search').addEventListener('input', e => { state.search = e.target.value; render(); });
-$('sort').addEventListener('change', e => { state.sort = e.target.value; render(); persist(); });
+let searchTimer = null;
+$('search').addEventListener('input', e => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { state.search = e.target.value; render(); }, 150);
+});
+$('btn-banner-backup').onclick = () => {
+  renderStats(); $('import-result').textContent = '';
+  openSheet('stats-backdrop');
+};
+$('btn-banner-snooze').onclick = async () => {
+  state.backupSnoozeUntil =
+    new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+  await persistSettings(); render();
+};
+$('sort').addEventListener('change', e => { state.sort = e.target.value; render(); persistSettings(); });
 
 /* ---------- início ---------- */
 (async function init(){
   await store.open();
-  const savedBooks = await store.get('books');
-  if (Array.isArray(savedBooks))
-    state.books = savedBooks.map(b => sanitizeBook(b)).filter(Boolean);
-  const settings = await store.get('settings');
+  const main = await store.get('books');
+  const parseBooks = v => Array.isArray(v)
+    ? v.map(b => sanitizeBook(b)).filter(Boolean) : null;
+  let books = main.ok ? parseBooks(main.value) : null;
+  if (books === null && main.ok && main.value === null){
+    /* vazio de verdade — mas pode haver acervo no localStorage de
+       uma fase em que o IndexedDB falhou: migra de volta. */
+    const local = store.backend === 'idb' ? parseBooks(store.getLocal('books')) : null;
+    if (local && local.length){
+      books = local;
+      state.books = books;
+      if (await persistBooks())
+        toast('Recuperei sua biblioteca do armazenamento reserva.');
+    } else books = [];
+  }
+  if (books === null){
+    /* erro de leitura ou dado corrompido: tenta a cópia interna */
+    const bak = await store.get('books.bak');
+    const bakBooks = bak.ok ? parseBooks(bak.value) : null;
+    if (bakBooks){
+      books = bakBooks;
+      state.books = books;
+      const ok = await persistBooks();
+      toast(ok
+        ? 'A biblioteca principal falhou e foi restaurada da cópia interna. Exporte um backup por segurança.'
+        : 'Recuperei da cópia interna, mas não consegui regravar. Exporte um backup agora.');
+    } else {
+      state.storageBlocked = true;
+      books = [];
+      toast('Não consegui ler sua biblioteca neste aparelho. Nada será gravado por cima — feche e reabra o app; se persistir, restaure um backup em Estatísticas.');
+    }
+  }
+  state.books = books;
+  if (!state.storageBlocked)
+    lastGoodBooks = JSON.parse(JSON.stringify(books));
+  const settingsRes = await store.get('settings');
+  const settings = settingsRes.ok ? settingsRes.value : null;
   if (settings){
     if (['classica','noturna','editorial'].includes(settings.theme)) state.theme = settings.theme;
     if (['capas','grade','planilha'].includes(settings.view)) state.view = settings.view;
     if (settings.sort) state.sort = settings.sort;
     if (['lido','lendo','quero'].includes(settings.tab)) state.tab = settings.tab;
+    if (settings.lastBackupAt) state.lastBackupAt = settings.lastBackupAt;
+    if (settings.backupSnoozeUntil) state.backupSnoozeUntil = settings.backupSnoozeUntil;
   }
   render();
+  /* pede ao navegador (principalmente iOS) para não limpar os dados */
+  if (navigator.storage && navigator.storage.persist)
+    navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')){
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

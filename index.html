@@ -43,7 +43,7 @@
     <button data-tab="quero">Quero ler <span class="count" id="count-quero"></span></button>
   </nav>
   <div class="search-row">
-    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar livro ou autor" autocomplete="off"></label>
+    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar livro, autor, ISBN…" autocomplete="off" aria-label="Buscar na biblioteca"></label>
     <select id="sort" aria-label="Ordenar">
       <option value="recentes">Recentes</option>
       <option value="titulo">Título</option>
@@ -60,6 +60,12 @@
     <button data-view="planilha">Planilha</button>
   </div>
 </header>
+
+<div class="backup-banner" id="backup-banner" hidden>
+  <span>💾 Faz tempo que você não exporta um backup. Se este aparelho limpar os dados, a biblioteca some.</span>
+  <button class="btn small primary" id="btn-banner-backup">Fazer backup</button>
+  <button class="btn small ghost" id="btn-banner-snooze">Agora não</button>
+</div>
 
 <main id="list" class="list"></main>
 <div id="empty" class="empty" hidden></div>
@@ -144,17 +150,18 @@
     <h2>Estatísticas</h2>
     <div id="stats-content"></div>
     <h3>Backup e importação</h3>
-    <p class="hint">O backup é um arquivo JSON com os livros e as capas, igual no Android e no iPhone. Importar <strong>junta</strong> com o acervo atual sem duplicar (pelo ISBN ou título+autor) e sem apagar sua nota/comentário. Também serve pra importar uma lista de livros em lote.</p>
+    <p class="hint">O backup é um arquivo JSON com os livros e as capas, igual no Android e no iPhone. <strong>Importar juntando</strong> soma com o acervo atual sem duplicar (pelo ISBN ou título+autor) e sem apagar sua nota/comentário — serve também pra lista em lote. <strong>Restaurar substituindo</strong> troca o acervo inteiro pelo arquivo (com confirmação), pra voltar a um backup ou trocar de aparelho.</p>
     <div class="stack">
       <button class="btn primary" id="btn-export">Exportar backup</button>
-      <label class="btn file-btn center">Importar livros / backup<input type="file" id="import-input" accept=".json,application/json" hidden></label>
+      <label class="btn file-btn center">Importar juntando (sem duplicar)<input type="file" id="import-input" accept=".json,application/json" hidden></label>
+      <label class="btn file-btn center danger-outline">Restaurar substituindo tudo<input type="file" id="restore-input" accept=".json,application/json" hidden></label>
       <p class="hint" id="import-result"></p>
     </div>
     <p class="hint">Seus livros ficam só neste aparelho, sem conta e sem nuvem. Guarde o backup num lugar seguro de vez em quando.</p>
   </section>
 </div>
 
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script src="app.js"></script>
 </body>
 </html>
