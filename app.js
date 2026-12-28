@@ -160,9 +160,105 @@ function mapSubjects(subjects){
   }
   return out;
 }
+/* ---------- busca de capas: variantes e ranking (lógica pura) ----------
+   A Open Library cataloga "O Livro dos Cinco Anéis" / "Miyamoto
+   Musashi"; quem digita "O livro dos 5 anéis" / "Musashi Miyamoto"
+   precisa de variantes: algarismo<->extenso, sem autor, consulta
+   geral e autor só pelo último nome. */
+const NUMBER_WORDS_PT = ['zero','um','dois','três','quatro','cinco','seis','sete',
+  'oito','nove','dez','onze','doze','treze','catorze','quinze','dezesseis',
+  'dezessete','dezoito','dezenove','vinte'];
+function titleVariants(title){
+  const base = String(title || '').trim();
+  if (!base) return [];
+  const out = [base];
+  const spelled = base.replace(/\b(\d{1,2})\b/g, (m, n) =>
+    NUMBER_WORDS_PT[Number(n)] || m);
+  if (spelled !== base) out.push(spelled);
+  const wordToDigit = new Map(NUMBER_WORDS_PT.map((w, i) => [normalize(w), String(i)]));
+  wordToDigit.set('quatorze', '14'); wordToDigit.set('dezasseis', '16');
+  wordToDigit.set('dezassete', '17'); wordToDigit.set('dezanove', '19');
+  const digitized = base.replace(/[A-Za-zÀ-ÖØ-öø-ÿ]+/g, w =>
+    wordToDigit.get(normalize(w)) || w);
+  if (digitized !== base) out.push(digitized);
+  return [...new Set(out)];
+}
+/* Chave canônica: sem acento/caixa/pontuação e com extenso virando
+   algarismo, p/ "5 anéis" e "cinco anéis" contarem como iguais. */
+function canonicalTitle(s){
+  const wordToDigit = new Map(NUMBER_WORDS_PT.map((w, i) => [normalize(w), String(i)]));
+  wordToDigit.set('quatorze', '14');
+  return normalize(s).replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean)
+    .map(w => wordToDigit.get(w) || w).join(' ');
+}
+function candidateScore(c, wantedTitle){
+  const wanted = canonicalTitle(wantedTitle);
+  const got = canonicalTitle(c.title);
+  let titleScore = 0;
+  if (got && got === wanted) titleScore = 4;
+  else if (got && wanted){
+    const wTokens = new Set(wanted.split(' '));
+    const gTokens = got.split(' ');
+    const hits = gTokens.filter(t => wTokens.has(t)).length;
+    titleScore = 2 * hits / Math.max(wTokens.size, gTokens.length);
+  }
+  return titleScore + (c.coverUrl ? 2 : 0) +
+    ((c.languages || []).includes('por') ? 2 : 0) +
+    Math.min(1, (c.editions || 0) / 50);
+}
+/* Junta listas de candidatos de várias consultas sem duplicar:
+   mesma obra (título canônico + autor) vira um item só, preenchendo
+   campos vazios e unindo idiomas/gêneros. */
+function mergeCandidates(lists, wantedTitle){
+  const byKey = new Map();
+  for (const list of lists || []){
+    for (const c of list || []){
+      if (!c || !c.title) continue;
+      const key = canonicalTitle(c.title) + '|' + normalize(c.author);
+      const found = byKey.get(key);
+      if (!found){
+        byKey.set(key, { ...c, genres: [...(c.genres || [])],
+          languages: [...(c.languages || [])] });
+        continue;
+      }
+      for (const f of ['author','year','coverUrl','pages','publisher','isbn'])
+        if (!found[f] && c[f]) found[f] = c[f];
+      found.editions = Math.max(found.editions || 0, c.editions || 0);
+      for (const g of c.genres || []) if (!found.genres.includes(g)) found.genres.push(g);
+      for (const l of c.languages || []) if (!found.languages.includes(l)) found.languages.push(l);
+    }
+  }
+  return [...byKey.values()]
+    .sort((a, b) => candidateScore(b, wantedTitle) - candidateScore(a, wantedTitle));
+}
+/* Estratégias de consulta (objetos de parâmetros p/ search.json). */
+function buildSearchQueries(title, author){
+  const variants = titleVariants(title);
+  const queries = [], seen = new Set();
+  const add = q => {
+    const key = JSON.stringify(q);
+    if (!seen.has(key)){ seen.add(key); queries.push(q); }
+  };
+  for (const v of variants){
+    if (author) add({ title: v, author });
+    add({ title: v });
+  }
+  if (author){
+    add({ q: title + ' ' + author });
+    for (const v of variants.slice(1)) add({ q: v + ' ' + author });
+  }
+  for (const v of variants) add({ q: v });
+  return queries;
+}
+function authorLastWord(author){
+  const parts = String(author || '').trim().split(/\s+/).filter(Boolean);
+  return parts.length > 1 ? parts[parts.length - 1] : '';
+}
 if (typeof module !== 'undefined' && module.exports){
   module.exports = { normalize, normalizeIsbn, parseRating, fmtRating, progressPct,
-    dedupeKey, sanitizeBook, mergeBooks, sortBooks, mapSubjects, GENRE_PRESETS };
+    dedupeKey, sanitizeBook, mergeBooks, sortBooks, mapSubjects, GENRE_PRESETS,
+    titleVariants, canonicalTitle, candidateScore, mergeCandidates,
+    buildSearchQueries, authorLastWord };
 }
 
 /* ---------- app (navegador / WebView) ---------- */
@@ -513,29 +609,38 @@ $('photo-input').addEventListener('change', async e => {
 /* ---------- busca automática (Open Library, sem chave) ---------- */
 async function searchCandidates(title, author){
   const fields = 'key,title,author_name,first_publish_year,cover_i,number_of_pages_median,publisher,isbn,subject,language,edition_count';
-  const params = new URLSearchParams({ title, limit: '14', fields });
-  if (author) params.set('author', author);
-  const res = await fetch('https://openlibrary.org/search.json?' + params.toString());
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  const data = await res.json();
-  const docs = (data.docs || []).map(d => ({
-    title: d.title || '', author: (d.author_name || [])[0] || '',
-    year: d.first_publish_year || null,
-    coverUrl: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : '',
-    pages: d.number_of_pages_median || null,
-    publisher: (d.publisher || [])[0] || '',
-    isbn: (d.isbn || []).find(i => normalizeIsbn(i).length === 13) || (d.isbn || [])[0] || '',
-    genres: mapSubjects(d.subject),
-    languages: d.language || [], editions: d.edition_count || 0
-  }));
-  const wanted = normalize(title);
-  docs.sort((a,b) => {
-    const score = d => (normalize(d.title) === wanted ? 4 : 0) +
-      (d.coverUrl ? 2 : 0) + (d.languages.includes('por') ? 2 : 0) +
-      Math.min(1, d.editions / 50);
-    return score(b) - score(a);
-  });
-  return docs.slice(0, 10);
+  const runQuery = async q => {
+    const params = new URLSearchParams({ ...q, limit: '14', fields });
+    const res = await fetch('https://openlibrary.org/search.json?' + params.toString());
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    return (data.docs || []).map(d => ({
+      title: d.title || '', author: (d.author_name || [])[0] || '',
+      year: d.first_publish_year || null,
+      coverUrl: d.cover_i ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg` : '',
+      pages: d.number_of_pages_median || null,
+      publisher: (d.publisher || [])[0] || '',
+      isbn: (d.isbn || []).find(i => normalizeIsbn(i).length === 13) || (d.isbn || [])[0] || '',
+      genres: mapSubjects(d.subject),
+      languages: d.language || [], editions: d.edition_count || 0
+    }));
+  };
+  const runAll = async queries => {
+    const settled = await Promise.allSettled(queries.map(runQuery));
+    const lists = settled.filter(s => s.status === 'fulfilled').map(s => s.value);
+    if (!lists.length && settled.length) throw settled[0].reason;
+    return lists;
+  };
+  let merged = mergeCandidates(
+    await runAll(buildSearchQueries(title, author)), title);
+  /* Autor em ordem trocada ("Musashi Miyamoto") pode zerar tudo:
+     tenta só pelo último nome. */
+  const last = authorLastWord(author);
+  if (!merged.length && last){
+    merged = mergeCandidates(
+      await runAll(buildSearchQueries(title, last)), title);
+  }
+  return merged.slice(0, 10);
 }
 async function coverUrlToData(url){
   const res = await fetch(url);

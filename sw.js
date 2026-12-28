@@ -2,7 +2,7 @@
 /* Meus Livros — service worker: app offline depois do primeiro acesso.
    Ao publicar uma nova versão, suba o número do CACHE e mantenha a
    MESMA origem/endereço: os dados (IndexedDB) ficam preservados. */
-const CACHE = 'meus-livros-v1';
+const CACHE = 'meus-livros-v2';
 const ASSETS = [
   '.', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png',
