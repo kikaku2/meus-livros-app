@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="classica">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Meus Livros</title>
+<meta name="description" content="Minha biblioteca pessoal: livros lidos, lendo e quero ler.">
+<meta name="theme-color" content="#8a5a2b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Meus Livros">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-row">
+    <div>
+      <div class="kicker">Minha biblioteca</div>
+      <h1>Meus Livros</h1>
+      <div class="sub" id="summary">Carregando…</div>
+    </div>
+    <div class="top-actions">
+      <button class="icon-btn" id="btn-stats" title="Estatísticas e backup" aria-label="Estatísticas e backup">▦</button>
+      <button class="icon-btn" id="btn-theme" title="Trocar tema" aria-label="Trocar tema">◐</button>
+    </div>
+  </div>
+  <div class="theme-row" id="theme-row" hidden>
+    <span>Tema:</span>
+    <div class="segmented" id="theme-seg">
+      <button data-theme-val="classica">Biblioteca Clássica</button>
+      <button data-theme-val="noturna">Leitura Noturna</button>
+      <button data-theme-val="editorial">Editorial Moderno</button>
+    </div>
+  </div>
+  <nav class="tabs segmented big" id="tabs">
+    <button data-tab="lido">Lidos <span class="count" id="count-lido"></span></button>
+    <button data-tab="lendo">Lendo <span class="count" id="count-lendo"></span></button>
+    <button data-tab="quero">Quero ler <span class="count" id="count-quero"></span></button>
+  </nav>
+  <div class="search-row">
+    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar livro ou autor" autocomplete="off"></label>
+    <select id="sort" aria-label="Ordenar">
+      <option value="recentes">Recentes</option>
+      <option value="titulo">Título</option>
+      <option value="autor">Autor</option>
+      <option value="nota">Nota</option>
+      <option value="paginas">Páginas</option>
+      <option value="data">Data</option>
+    </select>
+  </div>
+  <div class="chips" id="genre-chips"></div>
+  <div class="segmented views" id="view-seg">
+    <button data-view="capas">Capas</button>
+    <button data-view="grade">Grade</button>
+    <button data-view="planilha">Planilha</button>
+  </div>
+</header>
+
+<main id="list" class="list"></main>
+<div id="empty" class="empty" hidden></div>
+
+<button id="fab" class="fab" aria-label="Adicionar livro">+ Livro</button>
+
+<!-- Detalhe -->
+<div class="sheet-backdrop" id="detail-backdrop" hidden>
+  <section class="sheet" role="dialog" aria-modal="true">
+    <button class="sheet-close" data-close="detail-backdrop" aria-label="Fechar">×</button>
+    <div id="detail-content"></div>
+  </section>
+</div>
+
+<!-- Formulário -->
+<div class="sheet-backdrop" id="form-backdrop" hidden>
+  <section class="sheet tall" role="dialog" aria-modal="true">
+    <button class="sheet-close" data-close="form-backdrop" aria-label="Fechar">×</button>
+    <h2 id="form-title">Novo livro</h2>
+    <form id="book-form" novalidate>
+      <div class="cover-edit">
+        <div class="cover-preview" id="cover-preview"></div>
+        <div class="cover-actions">
+          <button type="button" class="btn" id="btn-search-cover">Buscar capa e dados</button>
+          <label class="btn file-btn">Foto da galeria<input type="file" id="photo-input" accept="image/*" hidden></label>
+          <button type="button" class="btn ghost" id="btn-remove-cover">Sem capa (gerada)</button>
+          <p class="hint">A busca usa o título (e o autor, se preencher) no Open Library, sem conta. Você escolhe o candidato certo.</p>
+        </div>
+      </div>
+      <label class="field">Título *<input id="f-title" required autocomplete="off"></label>
+      <label class="field">Autor<input id="f-author" autocomplete="off"></label>
+      <div class="field"><span>Situação</span>
+        <div class="segmented" id="status-seg">
+          <button type="button" data-status="lido">Lido</button>
+          <button type="button" data-status="lendo">Lendo</button>
+          <button type="button" data-status="quero">Quero ler</button>
+        </div>
+      </div>
+      <div class="grid2">
+        <label class="field" id="wrap-rating">Sua nota (0 a 10)<input id="f-rating" inputmode="decimal" placeholder="Ex.: 9,5"></label>
+        <label class="field">Total de páginas<input id="f-pages" inputmode="numeric" placeholder="Ex.: 320"></label>
+        <label class="field" id="wrap-current">Página atual<input id="f-current" inputmode="numeric" placeholder="Ex.: 128"></label>
+        <label class="field" id="wrap-finished">Terminei em<input id="f-finished" type="date"></label>
+      </div>
+      <div class="progress-line" id="progress-line" hidden>
+        <div class="progress-bar"><div id="progress-fill"></div></div><span id="progress-text"></span>
+      </div>
+      <div class="field"><span>Gêneros</span><div class="chips wrap" id="genre-picker"></div>
+        <div class="inline-add"><input id="custom-genre" placeholder="Gênero personalizado"><button type="button" class="btn small" id="btn-add-genre">Adicionar</button></div>
+      </div>
+      <label class="field">Comentário / resenha curta<textarea id="f-comment" rows="3"></textarea></label>
+      <div class="grid2">
+        <label class="field">Editora<input id="f-publisher"></label>
+        <label class="field">Ano<input id="f-year" inputmode="numeric" placeholder="Ex.: 2024"></label>
+      </div>
+      <label class="field">ISBN<input id="f-isbn" autocomplete="off"></label>
+      <p class="error" id="form-error" hidden></p>
+      <div class="form-actions">
+        <button type="button" class="btn danger" id="btn-delete" hidden>Apagar</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close="form-backdrop">Cancelar</button>
+        <button type="submit" class="btn primary">Salvar</button>
+      </div>
+    </form>
+  </section>
+</div>
+
+<!-- Candidatos -->
+<div class="sheet-backdrop" id="cand-backdrop" hidden>
+  <section class="sheet tall" role="dialog" aria-modal="true">
+    <button class="sheet-close" data-close="cand-backdrop" aria-label="Fechar">×</button>
+    <h2>Qual é o livro certo?</h2>
+    <p class="hint" id="cand-hint">Toque num candidato para preencher capa, autor, gêneros, páginas, editora, ano e ISBN. Dá pra editar tudo depois.</p>
+    <div id="cand-list"></div>
+  </section>
+</div>
+
+<!-- Estatísticas / backup -->
+<div class="sheet-backdrop" id="stats-backdrop" hidden>
+  <section class="sheet tall" role="dialog" aria-modal="true">
+    <button class="sheet-close" data-close="stats-backdrop" aria-label="Fechar">×</button>
+    <h2>Estatísticas</h2>
+    <div id="stats-content"></div>
+    <h3>Backup e importação</h3>
+    <p class="hint">O backup é um arquivo JSON com os livros e as capas, igual no Android e no iPhone. Importar <strong>junta</strong> com o acervo atual sem duplicar (pelo ISBN ou título+autor) e sem apagar sua nota/comentário. Também serve pra importar uma lista de livros em lote.</p>
+    <div class="stack">
+      <button class="btn primary" id="btn-export">Exportar backup</button>
+      <label class="btn file-btn center">Importar livros / backup<input type="file" id="import-input" accept=".json,application/json" hidden></label>
+      <p class="hint" id="import-result"></p>
+    </div>
+    <p class="hint">Seus livros ficam só neste aparelho, sem conta e sem nuvem. Guarde o backup num lugar seguro de vez em quando.</p>
+  </section>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
