@@ -131,6 +131,139 @@ function sanitizeLog(l){
   }
   return [...byDate.values()].sort((a,b) => a.date.localeCompare(b.date)).slice(-730);
 }
+/* v2.3: citações por livro (texto + página opcional + favorita).
+   Campo novo opcional: backup antigo sem citações continua válido;
+   texto com teto e sempre escapado na tela (proteção da v1.2). */
+function sanitizeQuotes(q){
+  if (!Array.isArray(q)) return [];
+  const out = [], seen = new Set();
+  for (const x of q.slice(0, 400)){
+    if (!x || typeof x !== 'object') continue;
+    const text = String(x.text || '').trim().slice(0, 2000);
+    if (!text) continue;
+    const page = parseIntOrNull(x.page);
+    const key = normalize(text) + '|' + (page || '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rawId = String(x.id || '');
+    out.push({
+      id: /^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId
+        : ('q' + Math.random().toString(36).slice(2,10) + Date.now().toString(36)),
+      text, page: page && page <= 100000 ? page : null,
+      favorite: x.favorite === true || x.favorite === 1 ||
+        normalize(x.favorite) === 'true' || normalize(x.favorite) === 'sim',
+      createdAt: typeof x.createdAt === 'string' ? x.createdAt.slice(0, 40) : ''
+    });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+/* v2.3: histórico de sessões de leitura cronometradas por livro.
+   seconds = tempo lendo (pausas descontadas); pages = avanço. */
+function sanitizeSessions(s){
+  if (!Array.isArray(s)) return [];
+  const out = [], seen = new Set();
+  for (const x of s.slice(0, 600)){
+    if (!x || typeof x !== 'object') continue;
+    const seconds = Math.max(0, Math.min(7 * 24 * 3600,
+      Math.trunc(Number(x.seconds) || 0)));
+    const pages = Math.max(0, Math.min(100000,
+      Math.trunc(Number(x.pages) || 0)));
+    if (!seconds && !pages) continue;
+    const startedAt = typeof x.startedAt === 'string' ? x.startedAt.slice(0, 40) : '';
+    const date = isValidDateStr(x.date) ? x.date
+      : (startedAt && isValidDateStr(startedAt.slice(0, 10)) ? startedAt.slice(0, 10) : '');
+    const rawId = String(x.id || '');
+    const id = /^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId
+      : ('s' + Math.random().toString(36).slice(2,10) + Date.now().toString(36));
+    const key = id + '|' + startedAt + '|' + seconds + '|' + pages;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ id, date, startedAt, seconds, pages,
+      fromPage: parseIntOrNull(x.fromPage), toPage: parseIntOrNull(x.toPage) });
+  }
+  return out.sort((a,b) => String(a.startedAt || a.date)
+    .localeCompare(String(b.startedAt || b.date))).slice(-200);
+}
+/* Sessão em andamento (persistida): accumulatedSec guarda o tempo já
+   lido; resumedAt (ms) marca quando voltou a correr, null = pausada.
+   Fechar o app não perde nada: o decorrido é tempo real de relógio. */
+function sanitizeActiveSession(raw){
+  if (!raw || typeof raw !== 'object') return null;
+  const bookId = String(raw.bookId || '');
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(bookId)) return null;
+  const startedAt = Number(raw.startedAt);
+  if (!isFinite(startedAt) || startedAt <= 0) return null;
+  const resumedAt = raw.resumedAt == null ? null : Number(raw.resumedAt);
+  return {
+    bookId, startedAt,
+    startPage: parseIntOrNull(raw.startPage) || 0,
+    accumulatedSec: Math.max(0, Math.min(7 * 24 * 3600,
+      Number(raw.accumulatedSec) || 0)),
+    resumedAt: isFinite(resumedAt) && resumedAt > 0 ? resumedAt : null
+  };
+}
+function sessionElapsedSeconds(session, nowMs){
+  const s = sanitizeActiveSession(session);
+  if (!s) return 0;
+  const now = isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const running = s.resumedAt ? Math.max(0, (now - s.resumedAt) / 1000) : 0;
+  return Math.floor(s.accumulatedSec + running);
+}
+function fmtDuration(totalSec){
+  const sec = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60),
+    s = sec % 60, mm = h ? String(m).padStart(2, '0') : String(m);
+  return (h ? h + ':' : '') + mm + ':' + String(s).padStart(2, '0');
+}
+function fmtReadingTime(totalSec){
+  const sec = Math.max(0, Math.floor(Number(totalSec) || 0));
+  if (sec < 60) return sec + 's';
+  const min = Math.round(sec / 60);
+  if (min < 60) return min + ' min';
+  const h = Math.floor(min / 60), m = min % 60;
+  return h + 'h' + (m ? String(m).padStart(2, '0') : '');
+}
+/* Resumo de uma sessão encerrada: minutos e ritmo (pág./hora). */
+function sessionSummary(seconds, pages){
+  const sec = Math.max(0, Math.floor(Number(seconds) || 0));
+  const pg = Math.max(0, Math.trunc(Number(pages) || 0));
+  return { seconds: sec, minutes: Math.round(sec / 60), pages: pg,
+    pagesPerHour: sec >= 60 && pg > 0
+      ? Math.round(pg / (sec / 3600) * 10) / 10 : null };
+}
+/* Tempo/ritmo de todas as sessões cronometradas do acervo. */
+function readingTimeStats(books){
+  let seconds = 0, pages = 0, count = 0;
+  for (const b of books || []) for (const s of b.sessions || []){
+    seconds += s.seconds || 0; pages += s.pages || 0; count++;
+  }
+  return { seconds, pages, count,
+    pagesPerHour: seconds >= 60 && pages > 0
+      ? Math.round(pages / (seconds / 3600) * 10) / 10 : null,
+    /* ritmo confiável p/ estimar: pelo menos 3 sessões e 30 min */
+    reliable: count >= 3 && seconds >= 1800 && pages > 0 };
+}
+/* Horas de leitura que faltam, no ritmo cronometrado. */
+function estimateHoursLeft(book, stats){
+  const total = parseIntOrNull(book.pages);
+  const cur = parseIntOrNull(book.currentPage) || 0;
+  if (!total || cur >= total || !stats || !stats.reliable ||
+      !(stats.pagesPerHour > 0)) return null;
+  return Math.round((total - cur) / stats.pagesPerHour * 10) / 10;
+}
+/* Citações de todo o acervo p/ home/menu: favoritas primeiro,
+   depois as mais recentes. */
+function allQuotes(books, limit){
+  const n = parseIntOrNull(limit) || 12;
+  const out = [];
+  for (const b of books || []) for (const q of b.quotes || [])
+    out.push({ bookId: b.id, title: b.title, author: b.author, quote: q });
+  return out.sort((a,b) =>
+    (b.quote.favorite ? 1 : 0) - (a.quote.favorite ? 1 : 0) ||
+    String(b.quote.createdAt || '').localeCompare(String(a.quote.createdAt || '')))
+    .slice(0, n);
+}
 function parseVolume(v){
   if (v === null || v === undefined || v === '') return null;
   const n = typeof v === 'number' ? v : parseFloat(String(v).replace(',', '.'));
@@ -175,6 +308,8 @@ function sanitizeBook(raw, now, issues){
     finishedDate: finished && isValidDateStr(finished) ? finished : '',
     readings: sanitizeReadings(raw.readings),
     readingLog: sanitizeLog(raw.readingLog),
+    quotes: sanitizeQuotes(raw.quotes),
+    sessions: sanitizeSessions(raw.sessions),
     queuePos: status === 'quero' ? parseIntOrNull(raw.queuePos) : null,
     tags: sanitizeTags(raw.tags),
     series: String(raw.series || '').trim().slice(0, 200),
@@ -228,7 +363,8 @@ function sanitizeGenres(g){
    nota/comentário existentes, situação só avança. */
 function mergeBooks(existing, incomingRaw){
   const books = existing.map(b => ({...b, genres:[...(b.genres||[])], tags:[...(b.tags||[])],
-    readings:[...(b.readings||[])], readingLog:[...(b.readingLog||[])]}));
+    readings:[...(b.readings||[])], readingLog:[...(b.readingLog||[])],
+    quotes: sanitizeQuotes(b.quotes), sessions: sanitizeSessions(b.sessions)}));
   const byKey = new Map(), byTitleAuthor = new Map(), usedIds = new Set();
   const index = b => {
     const k = dedupeKey(b); if (k) byKey.set(k, b);
@@ -274,6 +410,15 @@ function mergeBooks(existing, incomingRaw){
     for (const r of inc.readings)
       if (!found.readings.some(x => rKey(x) === rKey(r))) found.readings.push(r);
     found.readingLog = sanitizeLog([...found.readingLog, ...inc.readingLog]);
+    /* citações: união sem duplicar; favorita de um lado vale p/ os dois */
+    for (const q of inc.quotes){
+      const same = found.quotes.find(x => x.id === q.id ||
+        (normalize(x.text) === normalize(q.text) && (x.page || null) === (q.page || null)));
+      if (same){ if (q.favorite) same.favorite = true; }
+      else found.quotes.push(q);
+    }
+    found.quotes = sanitizeQuotes(found.quotes);
+    found.sessions = sanitizeSessions([...found.sessions, ...inc.sessions]);
     if (!['lendo','pausado','abandonei'].includes(found.status)) found.currentPage = null;
     if (found.status === 'quero'){ found.rating = null; found.finishedDate = ''; found.startedDate = ''; }
     if (found.status !== 'quero') found.queuePos = null;
@@ -297,7 +442,8 @@ function bookMatchesSearch(book, query){
   if (!tokens.length) return true;
   const hay = normalize([book.title, book.author, book.comment, book.publisher,
     book.year || '', book.series || '', book.location || '', book.loanTo || '',
-    FORMATS[book.format] || '', ...(book.genres || []), ...(book.tags || [])].join(' '));
+    FORMATS[book.format] || '', ...(book.genres || []), ...(book.tags || []),
+    ...(book.quotes || []).map(q => q.text)].join(' '));
   const isbnDigits = normalizeIsbn(book.isbn);
   return tokens.every(t => hay.includes(t) ||
     (isbnDigits && isbnDigits.includes(t.replace(/[^0-9x]/g, '')) && /\d/.test(t)));
@@ -808,7 +954,10 @@ if (typeof module !== 'undefined' && module.exports){
     monthlyFinished, ratingDistribution, nextInSeries, readCount,
     parseCsv, csvDate, splitSeriesFromTitle, csvToBooks, booksToCsv,
     extractSynopsis, sanitizeTags, parseVolume, STATUS, FORMATS,
-    homeShelves, heroEstimateDays };
+    homeShelves, heroEstimateDays, sanitizeQuotes, sanitizeSessions,
+    sanitizeActiveSession, sessionElapsedSeconds, fmtDuration,
+    fmtReadingTime, sessionSummary, readingTimeStats, estimateHoursLeft,
+    allQuotes };
 }
 
 /* ---------- app (navegador / WebView) ---------- */
@@ -950,15 +1099,16 @@ function visibleBooks(){
   if (state.search) arr = arr.filter(b => bookMatchesSearch(b, state.search));
   return sortBooks(arr, state.sort);
 }
-function shelfBookHtml(b, meta){
+function shelfBookHtml(b, meta, play){
   const pct = ['lendo','pausado'].includes(b.status) ? progressPct(b) : null;
-  return `<button class="shelf-book" data-id="${esc(b.id)}"
+  return `<span class="shelf-item"><button class="shelf-book" data-id="${esc(b.id)}"
       aria-label="${esc(b.title)}${b.author ? ', de ' + esc(b.author) : ''}">
     ${coverHtml(b, true)}
     <span class="shelf-title">${esc(b.title)}</span>
     <span class="shelf-meta">${meta}</span>
     ${pct != null ? `<span class="mini-progress"><span style="width:${pct}%"></span></span>` : ''}
-  </button>`;
+  </button>${play ? `<button class="shelf-play" data-play="${esc(b.id)}"
+      aria-label="Ler agora: ${esc(b.title)}" title="Ler agora">▶</button>` : ''}</span>`;
 }
 function renderHome(){
   const home = $('home');
@@ -989,21 +1139,33 @@ function renderHome(){
       <span class="goal-sub">Livros ou páginas no ano, com barra de progresso aqui na tela inicial.</span>
     </button>`;
   const sh = homeShelves(state.books, 12);
-  const shelf = (title, books, goto, meta) => !books.length ? '' : `
+  const shelf = (title, books, goto, meta, play) => !books.length ? '' : `
     <section class="shelf" aria-label="${title}">
       <div class="shelf-head"><h2>${title}</h2>
         <button class="shelf-all" data-goto="${goto}">ver tudo ›</button></div>
-      <div class="shelf-row">${books.map(b => shelfBookHtml(b, meta(b))).join('')}</div>
+      <div class="shelf-row">${books.map(b => shelfBookHtml(b, meta(b), play)).join('')}</div>
+    </section>`;
+  const homeQuotes = allQuotes(state.books, 12);
+  const quotesShelf = !homeQuotes.length ? '' : `
+    <section class="shelf" aria-label="Citações">
+      <div class="shelf-head"><h2>Citações</h2></div>
+      <div class="shelf-row">${homeQuotes.map(({ bookId, title, author, quote }) => `
+        <button class="quote-shelf-card" data-quote-book="${esc(bookId)}"
+          aria-label="Citação de ${esc(title)}">
+          <span class="quote-shelf-text">“${esc(quote.text)}”</span>
+          <span class="quote-shelf-meta">${quote.favorite ? '★ ' : ''}${esc(title)}${author ? ' · ' + esc(author) : ''}${quote.page ? ' · pág. ' + quote.page : ''}</span>
+        </button>`).join('')}</div>
     </section>`;
   home.innerHTML = goalCard +
     shelf('Continuar lendo', sh.continuar, 'lendo', b =>
-      b.currentPage ? `pág. ${b.currentPage}${b.pages ? ' de ' + b.pages : ''}` : esc(b.author)) +
+      b.currentPage ? `pág. ${b.currentPage}${b.pages ? ' de ' + b.pages : ''}` : esc(b.author), true) +
     shelf('Próximos da fila', sh.fila, 'quero', b =>
       `#${b.queuePos ?? '–'} na fila${b.pages ? ' · ' + b.pages + ' pág.' : ''}`) +
     shelf('Favoritos', sh.favoritos, 'favoritos', b =>
       b.rating != null ? `★ ${fmtRating(b.rating)} · ${STATUS[b.status].toLowerCase()}` : STATUS[b.status]) +
     shelf('Top notas', sh.topNotas, 'top', b =>
       `nota ${fmtRating(b.rating)}${b.author ? ' · ' + esc(b.author) : ''}`) +
+    quotesShelf +
     shelf('Lidos recentes', sh.recentes, 'lido', b =>
       b.finishedDate ? 'lido em ' + fmtDate(b.finishedDate) : esc(b.author));
   $('home-goal').onclick = () => {
@@ -1012,6 +1174,13 @@ function renderHome(){
   };
   for (const el of home.querySelectorAll('[data-id]'))
     el.onclick = () => openDetail(el.dataset.id);
+  for (const el of home.querySelectorAll('[data-play]'))
+    el.onclick = () => {
+      const b = state.books.find(x => x.id === el.dataset.play);
+      if (b) startSession(b);
+    };
+  for (const el of home.querySelectorAll('[data-quote-book]'))
+    el.onclick = () => openDetail(el.dataset.quoteBook);
   for (const el of home.querySelectorAll('[data-goto]'))
     el.onclick = () => gotoShelf(el.dataset.goto);
 }
@@ -1025,6 +1194,7 @@ function gotoShelf(where){
   window.scrollTo(0, 0);
 }
 function render(){
+  updateSessionBanner();
   document.documentElement.dataset.theme = state.theme;
   document.querySelector('meta[name="theme-color"]').content =
     state.theme === 'noturna' ? '#10131f' : state.theme === 'editorial' ? '#0f766e' : '#8a5a2b';
@@ -1218,15 +1388,27 @@ function openDetail(id){
     b.isbn ? ['ISBN', b.isbn] : null,
     b.comment ? ['Comentário', b.comment] : null
   ].filter(Boolean);
+  const rt = readingTimeStats(state.books);
+  const hoursLeft = b.status === 'lendo' ? estimateHoursLeft(b, rt) : null;
+  const bookSessions = sanitizeSessions(b.sessions);
+  if (hoursLeft != null)
+    rows.push(['Tempo restante', `~${String(hoursLeft).replace('.', ',')}h de leitura, no seu ritmo de ${String(rt.pagesPerHour).replace('.', ',')} pág./hora`]);
+  if (bookSessions.length){
+    const sec = bookSessions.reduce((a, s) => a + s.seconds, 0);
+    const pg = bookSessions.reduce((a, s) => a + s.pages, 0);
+    rows.push(['Tempo neste livro', `${fmtReadingTime(sec)} em ${bookSessions.length} sessão(ões)` +
+      (sec >= 60 && pg ? ` · ${String(Math.round(pg / (sec / 3600) * 10) / 10).replace('.', ',')} pág./hora` : '')]);
+  }
   const mainAction = {
     quero: '<button class="btn primary" id="d-move">Comecei a ler</button>',
-    lendo: '<button class="btn primary" id="d-move">Terminei!</button>',
+    lendo: '<button class="btn primary" id="d-read-now">▶ Ler agora</button>',
     pausado: '<button class="btn primary" id="d-move">Retomar leitura</button>',
     abandonei: '<button class="btn primary" id="d-move">Dar outra chance</button>',
     lido: '<button class="btn" id="d-move">Ler de novo</button>'
   }[b.status];
   const extra = [];
-  if (b.status === 'lendo') extra.push('<button class="btn" id="d-pause">Pausar</button>',
+  if (b.status === 'lendo') extra.push('<button class="btn" id="d-move">Terminei!</button>',
+    '<button class="btn" id="d-pause">Pausar</button>',
     '<button class="btn ghost" id="d-drop">Abandonei</button>');
   if (b.status === 'pausado') extra.push('<button class="btn ghost" id="d-drop">Abandonei</button>');
   if (b.status === 'quero'){
@@ -1293,6 +1475,8 @@ function openDetail(id){
       ${next ? `<p class="hint">Próximo da série: <button class="chip" id="d-next">${esc(next.title)}${next.seriesVolume != null ? ' #' + String(next.seriesVolume).replace('.', ',') : ''}</button></p>` : ''}
       ${b.synopsis ? `<h3>Sinopse</h3><p class="synopsis">${esc(b.synopsis)}</p>`
         : (b.olKey || b.isbn) ? '<button class="btn" id="d-synopsis">Buscar sinopse (Open Library)</button>' : ''}
+      ${quotesSectionHtml(b)}
+      ${sessionsSectionHtml(b)}
       <div class="form-actions">
         <button class="btn danger" id="d-delete">Apagar</button><span class="spacer"></span>
         <button class="btn primary" id="d-edit">Editar</button>
@@ -1310,6 +1494,27 @@ function openDetail(id){
     }
   };
   $('d-edit').onclick = () => { closeSheet('detail-backdrop'); openForm(b); };
+  if ($('d-read-now')) $('d-read-now').onclick = () => startSession(b);
+  $('d-add-quote').onclick = () => openQuoteForm(b, null);
+  for (const el of $('detail-content').querySelectorAll('[data-q-fav],[data-q-share],[data-q-copy],[data-q-edit],[data-q-del]')){
+    const qid = el.dataset.qFav || el.dataset.qShare || el.dataset.qCopy ||
+      el.dataset.qEdit || el.dataset.qDel;
+    const q = sanitizeQuotes(b.quotes).find(x => x.id === qid);
+    if (!q) continue;
+    el.onclick = async () => {
+      if (el.dataset.qShare) return shareQuote(b, q);
+      if (el.dataset.qCopy) return copyQuote(b, q);
+      if (el.dataset.qEdit) return openQuoteForm(b, q);
+      if (el.dataset.qDel && !confirm('Apagar esta citação?')) return;
+      const quotes = sanitizeQuotes(b.quotes)
+        .filter(x => !(el.dataset.qDel && x.id === qid))
+        .map(x => el.dataset.qFav && x.id === qid
+          ? { ...x, favorite: !x.favorite } : x);
+      const updated = state.books.map(x => x.id === b.id
+        ? { ...x, quotes, updatedAt: new Date().toISOString() } : x);
+      if (await commitBooks(updated)) openDetail(b.id);
+    };
+  }
   $('d-delete').onclick = () => deleteBook(b);
   if (next) $('d-next').onclick = () => openDetail(next.id);
   const synBtn = $('d-synopsis');
@@ -1394,6 +1599,10 @@ function openDetail(id){
 }
 async function deleteBook(b){
   if (!confirm(`Apagar “${b.title}” da biblioteca?`)) return;
+  if (activeSession && activeSession.bookId === b.id){
+    activeSession = null; pendingStartId = null;
+    await persistActiveSession(); updateSessionBanner();
+  }
   closeSheet('detail-backdrop'); closeSheet('form-backdrop');
   if (await commitBooks(state.books.filter(x => x.id !== b.id)))
     toast('Livro apagado.');
@@ -1540,6 +1749,7 @@ $('book-form').addEventListener('submit', async e => {
     publisher: $('f-publisher').value, year: $('f-year').value, isbn: $('f-isbn').value,
     coverData: state.formCoverData, coverUrl: state.formCoverUrl,
     readings, readingLog: existing?.readingLog || [],
+    quotes: existing?.quotes || [], sessions: existing?.sessions || [],
     queuePos: existing?.queuePos ?? null,
     tags: $('f-tags').value, series: $('f-series').value,
     seriesVolume: $('f-volume').value, format: $('f-format').value,
@@ -1731,6 +1941,376 @@ $('btn-search-cover').onclick = async () => {
   }
 };
 
+/* ---------- v2.3: citações ---------- */
+let quoteEdit = { bookId: null, quoteId: null };
+function quoteTextForCopy(book, q){
+  return `“${q.text}”\n— ${book.title}${book.author ? ', ' + book.author : ''}` +
+    (q.page ? ` (pág. ${q.page})` : '');
+}
+function openQuoteForm(book, quote){
+  quoteEdit = { bookId: book.id, quoteId: quote ? quote.id : null };
+  $('quote-title').textContent = quote ? 'Editar citação' : 'Nova citação';
+  $('quote-book').textContent = book.title + (book.author ? ' · ' + book.author : '');
+  $('q-text').value = quote ? quote.text : '';
+  $('q-page').value = quote && quote.page ? quote.page : '';
+  $('q-favorite').checked = !!(quote && quote.favorite);
+  $('quote-error').hidden = true;
+  openSheet('quote-backdrop');
+  $('q-text').focus();
+}
+$('btn-quote-save').onclick = async () => {
+  const book = state.books.find(x => x.id === quoteEdit.bookId);
+  if (!book) return;
+  const err = $('quote-error');
+  const text = $('q-text').value.trim();
+  if (!text){ err.textContent = 'Escreve o trecho da citação.'; err.hidden = false; return; }
+  const page = parseIntOrNull($('q-page').value);
+  if ($('q-page').value.trim() && page == null){
+    err.textContent = 'A página precisa ser um número.'; err.hidden = false; return;
+  }
+  const quotes = sanitizeQuotes(book.quotes);
+  if (quoteEdit.quoteId){
+    const q = quotes.find(x => x.id === quoteEdit.quoteId);
+    if (q){ q.text = text.slice(0, 2000); q.page = page; q.favorite = $('q-favorite').checked; }
+  } else {
+    quotes.unshift({ id: 'q' + Math.random().toString(36).slice(2,10) + Date.now().toString(36),
+      text: text.slice(0, 2000), page, favorite: $('q-favorite').checked,
+      createdAt: new Date().toISOString() });
+  }
+  const updated = state.books.map(x => x.id === book.id
+    ? { ...x, quotes: sanitizeQuotes(quotes), updatedAt: new Date().toISOString() } : x);
+  if (await commitBooks(updated)){
+    closeSheet('quote-backdrop');
+    toast('Citação guardada. ❝');
+    if (!$('detail-backdrop').hidden) openDetail(book.id);
+  } else { err.textContent = 'Não consegui gravar no aparelho.'; err.hidden = false; }
+};
+async function copyQuote(book, q){
+  const text = quoteTextForCopy(book, q);
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Citação copiada.');
+  } catch(e){
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); toast('Citação copiada.'); }
+    catch(err){ toast('Não consegui copiar neste aparelho.'); }
+    ta.remove();
+  }
+}
+/* Cartão da citação em imagem (canvas), nos tons do tema atual:
+   compartilhar pelo Web Share quando existe, senão baixar o PNG. */
+function quoteCardBlob(book, q){
+  const palettes = {
+    classica: { bg1:'#f6efe1', bg2:'#e7d6b4', text:'#3b2a19', muted:'#7a6547', accent:'#8a5a2b', serif:'Georgia, serif' },
+    noturna: { bg1:'#171c2e', bg2:'#10131f', text:'#eef0ff', muted:'#a7add6', accent:'#f2b04e', serif:'Georgia, serif' },
+    editorial: { bg1:'#ffffff', bg2:'#e6edf2', text:'#17202a', muted:'#5b6b7a', accent:'#0f766e', serif:'system-ui, sans-serif' }
+  };
+  const p = palettes[state.theme] || palettes.classica;
+  const S = 1080;
+  const canvas = document.createElement('canvas');
+  canvas.width = S; canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createLinearGradient(0, 0, 0, S);
+  grad.addColorStop(0, p.bg1); grad.addColorStop(1, p.bg2);
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, S, S);
+  ctx.strokeStyle = p.accent; ctx.lineWidth = 4;
+  ctx.strokeRect(48, 48, S - 96, S - 96);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = p.accent;
+  ctx.font = '150px Georgia, serif';
+  ctx.fillText('❝', S / 2, 235);
+  const fontSize = q.text.length > 300 ? 40 : q.text.length > 170 ? 47 : 56;
+  ctx.font = `italic ${fontSize}px ${p.serif}`;
+  ctx.fillStyle = p.text;
+  const maxW = S - 220, words = q.text.split(/\s+/), lines = [];
+  let line = '';
+  for (const w of words){
+    const test = line ? line + ' ' + w : w;
+    if (ctx.measureText(test).width > maxW && line){ lines.push(line); line = w; }
+    else line = test;
+  }
+  if (line) lines.push(line);
+  const lineH = fontSize * 1.32;
+  let y = Math.max(360, (S - lines.length * lineH) / 2 + fontSize);
+  for (const l of lines.slice(0, 12)){ ctx.fillText(l, S / 2, y); y += lineH; }
+  ctx.fillStyle = p.accent;
+  ctx.fillRect(S / 2 - 45, y + 18, 90, 5);
+  ctx.fillStyle = p.text;
+  ctx.font = `bold 40px ${p.serif}`;
+  ctx.fillText(book.title.slice(0, 60), S / 2, y + 92);
+  ctx.fillStyle = p.muted;
+  ctx.font = '34px system-ui, sans-serif';
+  ctx.fillText([book.author, q.page ? 'pág. ' + q.page : ''].filter(Boolean).join(' · ').slice(0, 70), S / 2, y + 142);
+  ctx.font = '28px system-ui, sans-serif';
+  ctx.fillText('Meus Livros', S / 2, S - 92);
+  return new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+}
+async function shareQuote(book, q){
+  try {
+    const blob = await quoteCardBlob(book, q);
+    if (!blob) throw new Error('canvas');
+    const name = 'citacao-' + normalize(book.title).replace(/\s+/g, '-') + '.png';
+    const file = new File([blob], name, { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })){
+      await navigator.share({ files: [file], title: 'Citação — ' + book.title,
+        text: quoteTextForCopy(book, q) });
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Cartão da citação baixado.');
+  } catch(e){
+    if (e && e.name === 'AbortError') return;
+    toast('Não consegui gerar o cartão aqui — copiei o texto pra você.');
+    copyQuote(book, q);
+  }
+}
+function quotesSectionHtml(b){
+  const quotes = sanitizeQuotes(b.quotes);
+  const items = quotes.map(q => `
+    <article class="quote-card ${q.favorite ? 'fav' : ''}">
+      <p class="quote-text">“${esc(q.text)}”</p>
+      <div class="quote-meta">${q.page ? 'pág. ' + q.page : ''}${q.favorite ? ' · ★ favorita' : ''}</div>
+      <div class="quote-actions">
+        <button class="btn small" data-q-fav="${esc(q.id)}" aria-pressed="${!!q.favorite}">${q.favorite ? '★' : '☆'}</button>
+        <button class="btn small" data-q-share="${esc(q.id)}">Compartilhar</button>
+        <button class="btn small" data-q-copy="${esc(q.id)}">Copiar</button>
+        <button class="btn small ghost" data-q-edit="${esc(q.id)}">Editar</button>
+        <button class="btn small ghost danger" data-q-del="${esc(q.id)}">Apagar</button>
+      </div>
+    </article>`).join('');
+  return `<h3>Citações${quotes.length ? ` (${quotes.length})` : ''}</h3>
+    ${items || '<p class="hint">Nenhuma citação guardada ainda. Achou um trecho bom? Guarda aqui.</p>'}
+    <button class="btn" id="d-add-quote">+ Adicionar citação</button>`;
+}
+function sessionsSectionHtml(b){
+  const sessions = sanitizeSessions(b.sessions);
+  if (!sessions.length) return '';
+  const total = sessions.reduce((a, s) => a + s.seconds, 0);
+  const recent = [...sessions].reverse().slice(0, 5);
+  return `<h3>Sessões de leitura</h3>
+    <p class="hint">${sessions.length} sessão(ões) cronometrada(s) · ${fmtReadingTime(total)} no total</p>
+    ${recent.map(s => `<div class="bar-row"><span>${s.date ? fmtDate(s.date) : '—'}</span>
+      <span>${fmtReadingTime(s.seconds)}${s.pages ? ' · ' + s.pages + ' pág.' : ''}${s.toPage ? ' · parou na pág. ' + s.toPage : ''}</span><span></span></div>`).join('')}`;
+}
+function renderDrawerQuotes(){
+  const box = $('drawer-quotes');
+  if (!box) return;
+  const total = state.books.reduce((a, b) => a + (b.quotes || []).length, 0);
+  $('drawer-quotes-count').textContent = total
+    ? total + (total === 1 ? ' citação guardada' : ' citações guardadas')
+    : 'Nenhuma ainda';
+  const items = allQuotes(state.books, 8);
+  box.innerHTML = items.length ? items.map(({ bookId, title, quote }) => `
+    <button class="drawer-quote" data-quote-book="${esc(bookId)}">
+      <span class="drawer-quote-text">“${esc(quote.text)}”</span>
+      <span class="drawer-quote-meta">${quote.favorite ? '★ ' : ''}${esc(title)}${quote.page ? ' · pág. ' + quote.page : ''}</span>
+    </button>`).join('')
+    : '<p class="hint">Guarde trechos favoritos no detalhe de cada livro e eles aparecem aqui e na tela inicial.</p>';
+  for (const el of box.querySelectorAll('[data-quote-book]'))
+    el.onclick = () => { closeSheet('drawer-backdrop'); openDetail(el.dataset.quoteBook); };
+}
+
+/* ---------- v2.3: sessão de leitura cronometrada ---------- */
+/* Uma sessão por vez, persistida (IndexedDB + espelho localStorage):
+   fechar o app ou trocar de aba não perde o cronômetro — ao reabrir,
+   o tempo decorrido é o de relógio, descontadas as pausas. */
+let activeSession = null;
+let pendingStartId = null;
+let sessionFinishSeconds = null;
+let lastSessionSummary = null;
+async function persistActiveSession(){
+  try {
+    if (activeSession)
+      localStorage.setItem('meuslivros:activeSession', JSON.stringify(activeSession));
+    else localStorage.removeItem('meuslivros:activeSession');
+  } catch(e){}
+  await store.set('activeSession', activeSession);
+}
+function sessionBook(){
+  return activeSession
+    ? state.books.find(b => b.id === activeSession.bookId) || null : null;
+}
+function updateSessionBanner(){
+  const banner = $('session-banner');
+  if (!banner) return;
+  const b = sessionBook();
+  banner.hidden = !b;
+  if (!b) return;
+  $('session-banner-text').textContent =
+    `⏱ Lendo “${b.title}” · ${fmtDuration(sessionElapsedSeconds(activeSession))}` +
+    (activeSession.resumedAt ? '' : ' (pausada)');
+}
+/* relógio de 1s: só atualiza os textos, sem re-renderizar a tela */
+setInterval(() => {
+  if (!activeSession) return;
+  updateSessionBanner();
+  const clock = $('session-clock');
+  if (clock && sessionFinishSeconds == null)
+    clock.textContent = fmtDuration(sessionElapsedSeconds(activeSession));
+}, 1000);
+$('btn-session-resume').onclick = () => openSessionSheet();
+
+function startSession(book){
+  if (activeSession && activeSession.bookId === book.id){
+    openSessionSheet(); return;
+  }
+  if (activeSession && sessionBook()){
+    /* já há sessão em outro livro: abre aquela p/ encerrar antes */
+    pendingStartId = book.id;
+    openSessionSheet();
+    return;
+  }
+  activeSession = { bookId: book.id, startedAt: Date.now(),
+    startPage: book.currentPage || 0, accumulatedSec: 0,
+    resumedAt: Date.now() };
+  sessionFinishSeconds = null;
+  persistActiveSession();
+  updateSessionBanner();
+  openSessionSheet();
+}
+function openSessionSheet(){
+  const b = sessionBook();
+  if (!b){ activeSession = null; persistActiveSession(); updateSessionBanner(); return; }
+  sessionFinishSeconds = null;
+  const pending = pendingStartId
+    ? state.books.find(x => x.id === pendingStartId) : null;
+  const paused = !activeSession.resumedAt;
+  $('session-content').innerHTML = `
+    <div class="session-box">
+      ${pending && pending.id !== b.id
+        ? `<p class="hint session-notice">Já há uma sessão em andamento. Encerre esta para começar “${esc(pending.title)}”.</p>` : ''}
+      <div class="session-cover">${coverHtml(b, false)}</div>
+      <div class="detail-title">${esc(b.title)}</div>
+      <div class="detail-author">${esc(b.author)}</div>
+      <div class="session-clock" id="session-clock" aria-label="Tempo de leitura">${fmtDuration(sessionElapsedSeconds(activeSession))}</div>
+      <p class="hint">desde a página ${activeSession.startPage || 0}${paused ? ' · pausada' : ''}<br>
+      Pode fechar esta tela ou o app: o cronômetro continua e a sessão fica guardada.</p>
+      <div class="stack">
+        <button class="btn" id="s-pause">${paused ? '▶ Retomar' : '⏸ Pausar'}</button>
+        <button class="btn primary" id="s-finish">Encerrar sessão</button>
+        <button class="btn ghost" id="s-minimize">Minimizar</button>
+        <button class="btn ghost danger" id="s-cancel">Cancelar sessão (descartar)</button>
+      </div>
+    </div>`;
+  openSheet('session-backdrop');
+  $('s-minimize').onclick = () => closeSheet('session-backdrop');
+  $('s-pause').onclick = async () => {
+    if (activeSession.resumedAt){
+      activeSession.accumulatedSec = sessionElapsedSeconds(activeSession);
+      activeSession.resumedAt = null;
+    } else activeSession.resumedAt = Date.now();
+    await persistActiveSession();
+    updateSessionBanner();
+    openSessionSheet();
+  };
+  $('s-cancel').onclick = async () => {
+    if (!confirm('Cancelar a sessão e descartar o tempo cronometrado?')) return;
+    activeSession = null;
+    await persistActiveSession();
+    updateSessionBanner();
+    closeSheet('session-backdrop');
+    toast('Sessão cancelada.');
+    const next = pendingStartId
+      ? state.books.find(x => x.id === pendingStartId) : null;
+    pendingStartId = null;
+    if (next) startSession(next);
+  };
+  $('s-finish').onclick = () => {
+    /* congela o relógio: se fechar o app aqui, a sessão fica pausada */
+    sessionFinishSeconds = sessionElapsedSeconds(activeSession);
+    activeSession.accumulatedSec = sessionFinishSeconds;
+    activeSession.resumedAt = null;
+    persistActiveSession();
+    updateSessionBanner();
+    renderSessionFinish(b);
+  };
+}
+function renderSessionFinish(b){
+  const seconds = sessionFinishSeconds ?? sessionElapsedSeconds(activeSession);
+  $('session-content').innerHTML = `
+    <div class="session-box">
+      <div class="detail-title">Encerrar sessão</div>
+      <div class="detail-author">${esc(b.title)}</div>
+      <div class="session-clock">${fmtDuration(seconds)}</div>
+      <label class="field">Parou em qual página?
+        <input id="s-page" inputmode="numeric" value="${b.currentPage || activeSession.startPage || ''}">
+      </label>
+      <p class="hint">Você começou na página ${activeSession.startPage || 0}. O avanço entra no diário de leitura de hoje.</p>
+      <p class="error" id="s-error" hidden></p>
+      <div class="stack">
+        <button class="btn primary" id="s-save">Registrar sessão</button>
+        <button class="btn ghost" id="s-back">Voltar (continuar lendo)</button>
+      </div>
+    </div>`;
+  openSheet('session-backdrop');
+  $('s-page').focus();
+  $('s-back').onclick = () => openSessionSheet();
+  $('s-save').onclick = async () => {
+    const err = $('s-error');
+    const fail = msg => { err.textContent = msg; err.hidden = false; };
+    const page = parseIntOrNull($('s-page').value);
+    if (page == null) return fail('Escreve a página onde você parou.');
+    if (page < (activeSession.startPage || 0))
+      return fail(`Essa página é menor que a inicial (${activeSession.startPage || 0}). Corrige aí — não registro avanço negativo.`);
+    if (b.pages && page > b.pages)
+      return fail('A página não pode passar do total do livro.');
+    const pagesRead = page - (activeSession.startPage || 0);
+    const record = { id: 's' + Math.random().toString(36).slice(2,10) + Date.now().toString(36),
+      date: localDateStr(), startedAt: new Date(activeSession.startedAt).toISOString(),
+      seconds, pages: pagesRead,
+      fromPage: activeSession.startPage || 0, toPage: page };
+    const updated = state.books.map(x => x.id === b.id
+      ? { ...logReading(x, page), status: 'lendo',
+          startedDate: x.startedDate || localDateStr(),
+          sessions: sanitizeSessions([...(x.sessions || []), record]),
+          updatedAt: new Date().toISOString() } : x);
+    if (!(await commitBooks(updated))){
+      return fail('Não consegui gravar no aparelho. A sessão continua guardada; tenta de novo.');
+    }
+    lastSessionSummary = { book: state.books.find(x => x.id === b.id),
+      ...sessionSummary(seconds, pagesRead), toPage: page };
+    activeSession = null;
+    sessionFinishSeconds = null;
+    await persistActiveSession();
+    updateSessionBanner();
+    renderSessionSummary();
+  };
+}
+function renderSessionSummary(){
+  const s = lastSessionSummary;
+  if (!s){ closeSheet('session-backdrop'); return; }
+  const pct = s.book ? progressPct(s.book) : null;
+  const pending = pendingStartId
+    ? state.books.find(x => x.id === pendingStartId) : null;
+  $('session-content').innerHTML = `
+    <div class="session-box">
+      <div class="session-done">✓</div>
+      <div class="detail-title">Sessão registrada</div>
+      <div class="detail-author">${esc(s.book ? s.book.title : '')}</div>
+      <div class="hero-stats">
+        <div class="hero-stat"><b>${fmtReadingTime(s.seconds)}</b><span>tempo lendo</span></div>
+        <div class="hero-stat"><b>${s.pages}</b><span>página(s)</span></div>
+        <div class="hero-stat"><b>${s.pagesPerHour != null ? String(s.pagesPerHour).replace('.', ',') : '—'}</b><span>pág./hora</span></div>
+      </div>
+      <p class="hint">Você parou na página ${s.toPage}${pct != null ? ` · ${pct}% do livro` : ''}. Registrado no diário de hoje. 📖</p>
+      <div class="stack">
+        ${pending ? `<button class="btn primary" id="s-next">▶ Começar “${esc(pending.title)}”</button>` : ''}
+        <button class="btn ${pending ? '' : 'primary'}" id="s-close">Fechar</button>
+      </div>
+    </div>`;
+  openSheet('session-backdrop');
+  $('s-close').onclick = () => { pendingStartId = null; closeSheet('session-backdrop'); };
+  const nextBtn = $('s-next');
+  if (nextBtn) nextBtn.onclick = () => {
+    const next = pending; pendingStartId = null; startSession(next);
+  };
+}
+
 /* ---------- estatísticas, backup e importação ---------- */
 function renderStats(){
   const counts = { lido:0, lendo:0, quero:0, pausado:0, abandonei:0 };
@@ -1810,6 +2390,11 @@ function renderStats(){
       <div class="stat"><div class="n">${diary.streak ? '🔥 ' + diary.streak : '—'}</div><div class="l">dias seguidos lendo</div></div>
       <div class="stat"><div class="n">${diary.pagesPerDay ? String(diary.pagesPerDay).replace('.', ',') : '—'}</div><div class="l">páginas/dia (30 dias)</div></div>
       <div class="stat"><div class="n">${favCount ? '★ ' + favCount : '—'}</div><div class="l">favoritos</div></div>
+      ${(() => { const rt = readingTimeStats(state.books); return rt.count ? `
+      <div class="stat"><div class="n">${fmtReadingTime(rt.seconds)}</div><div class="l">tempo de leitura (${rt.count} sessão(ões))</div></div>
+      <div class="stat"><div class="n">${rt.pagesPerHour != null ? String(rt.pagesPerHour).replace('.', ',') : '—'}</div><div class="l">páginas/hora (cronômetro)</div></div>` : ''; })()}
+      ${(() => { const qc = state.books.reduce((a, b) => a + (b.quotes || []).length, 0);
+        return qc ? `<div class="stat"><div class="n">❝ ${qc}</div><div class="l">citações guardadas</div></div>` : ''; })()}
     </div>
     ${goalHtml}
     ${best ? `<p class="hint">Maior nota: <strong>${esc(best.title)}</strong> (${fmtRating(best.rating)})</p>` : ''}
@@ -1827,7 +2412,7 @@ function renderStats(){
 }
 function backupJson(){
   return JSON.stringify({
-    app: 'meus-livros', version: 2, exportedAt: new Date().toISOString(),
+    app: 'meus-livros', version: 3, exportedAt: new Date().toISOString(),
     goal: state.goal, books: state.books
   }, null, 2);
 }
@@ -1886,7 +2471,7 @@ async function handleImportFile(file, mode){
     if (!Array.isArray(data) && data.app && data.app !== 'meus-livros' &&
         !confirm('Este arquivo não parece ser do Meus Livros. Importar mesmo assim?'))
       return;
-    if (!Array.isArray(data) && Number(data.version) > 2 &&
+    if (!Array.isArray(data) && Number(data.version) > 3 &&
         !confirm('Este backup é de uma versão mais nova do app; alguns campos podem não entrar. Continuar?'))
       return;
     if (mode === 'replace'){
@@ -2056,6 +2641,8 @@ function openDrawer(expandBackup = false){
   $('drawer-last-backup').textContent = state.lastBackupAt
     ? 'Último backup em ' + fmtDate(state.lastBackupAt.slice(0, 10))
     : 'Nenhum backup exportado ainda';
+  renderDrawerQuotes();
+  setMenuSection('quotes', false, false);
   setMenuSection('backup', expandBackup, false);
   openSheet('drawer-backdrop');
 }
@@ -2191,7 +2778,17 @@ $('btn-roulette-start').onclick = async () => {
     if (settings.lastBackupAt) state.lastBackupAt = settings.lastBackupAt;
     if (settings.backupSnoozeUntil) state.backupSnoozeUntil = settings.backupSnoozeUntil;
   }
+  /* sessão de leitura em andamento sobrevive a fechar o app */
+  const sessionRes = await store.get('activeSession');
+  activeSession = sanitizeActiveSession(
+    (sessionRes.ok && sessionRes.value) || store.getLocal('activeSession'));
+  if (activeSession && !sessionBook()){
+    activeSession = null;
+    await persistActiveSession();
+  }
   render();
+  if (activeSession)
+    toast(`Sessão de leitura em andamento: “${sessionBook().title}” · ${fmtDuration(sessionElapsedSeconds(activeSession))}. Toque em Retomar. ⏱`);
   /* pede ao navegador (principalmente iOS) para não limpar os dados */
   if (navigator.storage && navigator.storage.persist)
     navigator.storage.persist().catch(() => {});

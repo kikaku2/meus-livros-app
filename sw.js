@@ -5,16 +5,13 @@
    HTML/JS/CSS: stale-while-revalidate (serve o cache e atualiza em
    segundo plano) para nunca ficar preso numa versão velha; só
    respostas ok entram no cache (nada de cachear 404). */
-const CACHE = 'meus-livros-v7';
+const CACHE = 'meus-livros-v8';
 const ASSETS = [
-  '.', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icon.svg',
-  'icons/icon-192.png', 'icons/icon-512.png',
-  'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'
+  '.', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest', 'icon.svg'
 ];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(async c => {
-    await c.addAll(ASSETS.slice(0, 6));
-    await Promise.allSettled(ASSETS.slice(6).map(a => c.add(a)));
+    await c.addAll(ASSETS);
   }).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', event => {

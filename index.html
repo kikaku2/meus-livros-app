@@ -8,8 +8,13 @@
 <meta name="theme-color" content="#8a5a2b">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
-<link rel="icon" href="icons/icon-192.png">
-<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAIAAADdvvtQAAAFEElEQVR4nO3dPWsUURTG8dl1q5R2ksKvYG9aMYiNiaWuFpapIkGLXV9TJIhWWwpqtBRsRBTbWPgC+gUURCVd7NLJWgwsStjXZ869Z/b8f6QwJDsz2Xs898y9d+42Dn5/L4BZtfr9fu5rQI01c18A6q1VFGQgzI4MBEmroAaCgAwESYv8AwVFNCQt4gcKMhAkFNGQEECQMBcGCRkIEopoSMhAkJCBIGEgERK6MEhafVIQBGQgSFhQBgkZCBICCBLGgSBpUQJBQQaChBoIEjIQJMyFQUIXBgldGCQ8mQoJGQgSimhIKKIhoQuDhAwECU+mQkIGgoQaCJJW4vN1Lp5LfMaZ/do/+PfbxaMLua5kKptPX6Q8XeP3z89pztRp1yZ0SjUNoNLmTqIwahZFP8FX7aKn7jrtc2latpngJJ32Su73M6JOeyVB45pnoC7Rk0+3vWKegUyP322v5n4Po+u2V02bmHEgSBr7Pz4ZHbp76fzY3+m9/mJ09pmtLZ8o/zHsLqz3clc/y7NTZ6b6/QtvXw370drZpbEvv/vk+VSnm1zqcaABh6FTKi9sEEb//aiK0KlceVWThJEF0yJ6KLfRM3D4Cn1Gz8C4y7NqZZ5MDcGulTNkIP/pp6ZGJiGrVuYuDBICCBJ2KIvBrJXJQJCwS2sIdq1MBoKEBwtjMGtl1kQHQRcGl8hAQZCB4BJPpoZg18pkIEiyLSgb697lkwnOsvH4nXiEe1dOz/CqY8UR8bxOUEQHYdXKDCTGEHAgUe9c0th4+GaGV027qF5mloGchg8qZdfK3IVBwoKyGBgHgk9+i2hUigwEl5gLC4G5MDhFAEFCER0EXRhcYiAxBopo+MRkagh2rey3iGZFYqVYUAZFwAVlqJRdBvKKFYm1QAYKwm5JK/ETgOkurcDs6MKCYCQaLjEXFgNzYfCJAIKk2S/6Rl+5/7T6GfGhYCK7ViYDQdI0C00y0HTK9GOVhMxamQzkjl1HZoGBRBfsg4bb+Pl1OHpqlISalEA+VRtDdq3stwsLsqR17/ifYUeodNkrXVg8e8f/5L6E8fJ87DdKY0OkuhiyamW/i+ojLGmd5LXVLH5lQdn8mbBMdn5Hxkde5jFVWOgxZNfKZCBIWFAWg1krk4Eg8TuQiEqRgeASAQQJ2/yGwDa/cIoiOggyEFzyO5mKKrFDGTTxPvJyvlckTmu2RSMDEXdpRaXYpRWKgDXQfK9ITI7beLhEAEHitwtDpdjmFwK7ViYDBUERDZcIIEh4KiMGFpTBJ55MDYEnU+EUNVAM1EDwiQCChJHoIJgLg4C5MIgoouESAQQJXVgQPJUBheU2v6k3Gl9bPmH118S2dnZp+A/NNhonAUVg18p5PurAfxI6fIUj/3/nN+7yzDJQrhqobKHe6y95Tj/ciOAuG6n3cjfd1Uxgosg2a+XGt487VscuivvXbtgd3Nqv/YN/v108upDrSkRXt+/YHZzb+AgMm9h2IPHq9m3T42Ms6yZo9o2tb90y/QMwwvrWLev2TTGVQQxlkeZtTzQXRgwlluwNb3z98CjNmUoPrtemKqrpXdj61s2Up2t8fZ80gDBnuI2HhPVAkPBkKiRkIEhYUAYJRTQkdGGQkIEg4clUSOjCIKELg4QMBAk7lEFCBoKEuTBIyECQMBcGCbfxkNCFQUIGgoQMBAmTqZDQhUFCFwYJGQgSBhIhIQNBwi6tkFBEQ8KCMkjIQJBQRENCBoLkLwgd2JbP4RGoAAAAAElFTkSuQmCC">
+<!-- Icone da Tela de Inicio do iPhone: o PNG vai embutido em data URI
+     porque a publicacao (snapshot UTF-8) nao sobe binario e o iOS
+     ignora SVG no apple-touch-icon. O arquivo icons/apple-touch-icon.png
+     continua no APK; no iPhone, remover e readicionar o atalho pode
+     ser necessario para o icone novo aparecer. -->
+<link rel="apple-touch-icon" sizes="180x180" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAAEuUlEQVR4nO3dvU8UQRjH8b1zK0o6Q+G/QC+tkRgaX0pFC8urICQUEBEpICRUlCbiS2m0MQZjqw0xyj9AYZTYQUdn1uISQ+B+ey87z+zsc99PKESO3T3m4bezO7ND6+z0Zwb0khdFUfcxIFHtug8A6cqzjORAbyQHpDyjzwGB5ICUF/Q5IJAckHKCAwqXspA4rUAiOSDl3OaAQnJAos8BieSAxH0OSJxWIDG2AonkgMR8DkgkByQuZSGRHJB4bgUSyQGJ4oBEhxQSYyuQSA5IOaUBheSARJ8DEskBifsckCgOSIytQCI5IMXrkK48uB1nR6M5Pjk7/+nU5ERdR9LXxuv3cXbUOj3+Yb2PxMuiq0HF0RWhRFqnv7/bbX1l/o7dxsNqXHF0bbx6Z7dxwz5HgyqjuUx/yDy30nh2LWiVHKvzd422jAvsftSMrbhg04itk1/fgm909eG98hfs7h8G3+loOrPT3X/07JDufvhScftvbtwa/MX3P39UX+rMzZR/77OXbwff0YBquAmWTmVkWba7f6iOp3plBFTLwbSzrDD4kJKqjP8uH1VSldHV75DCt2O7KLLgH/LtJVkZDVJSHxbtyHwON8K3IwNvkEgON8K3I/c5vDBoR04rkBhbccKiHUkOSKwJ5oVBO5IckLiUdYPkQEQ8t+KERTvmwbdY0faj63YbX9r7WnEL249vDvX6q9mVinusEacVSHRI3RiDsZXqyW9q6fmnoV4/1DTBSgzakeRwwyA5KA0fLNqR5HBjDPocGBF9DmjcPkdEFAckxlacsGhHkgMSHVI3SA5ExBxSL+hzICaeW3HCoh2ZCTacsZoJxtiKF4ytQBuD0wozwdJBcrhhMROM2nDBoh1JDje4CYaISA43mEMKhTXBEFPbYOFbsqiPkgXwR2bRjiQHpLbJotnQurERPjwM2pHkiOp8TVicXMLiUtYNboI12eWoSDw8kntuxfFkn57fG2o2EM+tNNifa3+H+v8UUBwxlFdAsvWRXIfU5WSfvt8VYk6QxWkl6t//G0eD9DoD9EwN2jG55HBm8FavXB+sCQaBNcFQgvkcUJhDCo2bYIiI4oCU3NgKRsPYCqKiQ+oGyYGIWBPMC/7GW0XxJ/sMZdghX2usCeYEf8seUSU3tuJssk88jK1A47SCiEgON1gTDAJrgqEEfQ5ERHK4wRxSKKwJhpgYW3GCsRVExXwOL5hDipi4lHWD5EBEPLfiBM+tICqKAxIdUjcYW4FiM7YSb8W4zux0+HcwTjpzM/qL4duRNcGcsGjHqMmRpRoel4+q9He0Hv0OKXw7mqxDuri1XvYmU6qPzuy0Op6k6qP8YBa31i3asZ6rlaTqo0RS9VHKpBGt7nMsbj012jIusPtRcxMMUrsws7C5Vve7829hc82uBVtHB3vWb2Bnec16F9Udn5yd/3RqcqKuIxlQhN+91tHBC+t9dO0sJ90LaVBxLGw+ibOjeMWBxmEOKSSuViDx3AokkgMS8zkgMRMMEqcVSCQHJNYEg0RyQKLPAYnkgMR9DkicViAxtgKJ5IDEfA5IJAckLmUhkRyQWBMMEskBieKARIcUEmMrkEgOSKwJBonkgESfAxLJAYn7HJD+Af0SorNA8FUSAAAAAElFTkSuQmCC">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -66,6 +71,11 @@
   <div class="chips" id="tag-chips"></div>
 </div>
 
+<div class="session-banner" id="session-banner" hidden>
+  <span id="session-banner-text"></span>
+  <button class="btn small primary" id="btn-session-resume">Retomar</button>
+</div>
+
 <div class="backup-banner" id="backup-banner" hidden>
   <span>💾 Faz tempo que você não exporta um backup. Se este aparelho limpar os dados, a biblioteca some.</span>
   <button class="btn small primary" id="btn-banner-backup">Fazer backup</button>
@@ -107,6 +117,19 @@
          data-menu-section, aria-controls e o id do painel. -->
     <nav class="drawer-nav" aria-label="Opções">
       <button class="btn menu-item" id="btn-menu-stats">▦ Estatísticas e meta do ano</button>
+      <section class="menu-section" data-menu-section="quotes">
+        <button class="btn menu-item menu-section-toggle" id="btn-menu-quotes"
+          aria-expanded="false" aria-controls="menu-quotes-panel">
+          <span class="menu-item-main">
+            <span>❝ Citações</span>
+            <span class="menu-item-sub" id="drawer-quotes-count"></span>
+          </span>
+          <span class="menu-chevron" aria-hidden="true">▸</span>
+        </button>
+        <div class="menu-section-panel" id="menu-quotes-panel" hidden>
+          <div id="drawer-quotes"></div>
+        </div>
+      </section>
       <section class="menu-section" data-menu-section="backup">
         <button class="btn menu-item menu-section-toggle" id="btn-menu-backup"
           aria-expanded="false" aria-controls="menu-backup-panel">
@@ -130,7 +153,7 @@
         </div>
       </section>
     </nav>
-    <p class="hint">Meus Livros v2.2</p>
+    <p class="hint">Meus Livros v2.3</p>
   </aside>
 </div>
 
@@ -256,6 +279,31 @@
     <div class="form-actions">
       <button class="btn" id="btn-roulette-again">Sortear de novo</button><span class="spacer"></span>
       <button class="btn primary" id="btn-roulette-start" hidden>Começar este</button>
+    </div>
+  </section>
+</div>
+
+<!-- Sessão de leitura cronometrada -->
+<div class="sheet-backdrop" id="session-backdrop" hidden>
+  <section class="sheet" role="dialog" aria-modal="true" aria-label="Sessão de leitura">
+    <div id="session-content"></div>
+  </section>
+</div>
+
+<!-- Citação -->
+<div class="sheet-backdrop" id="quote-backdrop" hidden>
+  <section class="sheet" role="dialog" aria-modal="true">
+    <button class="sheet-close" data-close="quote-backdrop" aria-label="Fechar">×</button>
+    <h2 id="quote-title">Nova citação</h2>
+    <p class="hint" id="quote-book"></p>
+    <label class="field">Trecho<textarea id="q-text" rows="4" placeholder="O trecho que você quer guardar…"></textarea></label>
+    <label class="field">Página (opcional)<input id="q-page" inputmode="numeric" placeholder="Ex.: 128"></label>
+    <label class="field check-field"><input type="checkbox" id="q-favorite"> ★ Citação favorita</label>
+    <p class="error" id="quote-error" hidden></p>
+    <div class="form-actions">
+      <span class="spacer"></span>
+      <button class="btn ghost" data-close="quote-backdrop">Cancelar</button>
+      <button class="btn primary" id="btn-quote-save">Salvar citação</button>
     </div>
   </section>
 </div>
