@@ -17,13 +17,14 @@
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="top">
+<header class="top" id="top">
   <div class="top-row">
-    <div>
+    <div class="top-title">
       <div class="kicker">Minha biblioteca</div>
       <h1>Meus Livros</h1>
       <div class="sub" id="summary">Carregando…</div>
     </div>
+    <div class="mini-title" aria-hidden="true">Meus Livros</div>
     <div class="top-actions">
       <button class="icon-btn" id="btn-stats" title="Estatísticas e backup" aria-label="Estatísticas e backup">▦</button>
       <button class="icon-btn" id="btn-theme" title="Trocar tema" aria-label="Trocar tema">◐</button>
@@ -37,7 +38,8 @@
       <button data-theme-val="editorial">Editorial Moderno</button>
     </div>
   </div>
-  <nav class="tabs segmented big" id="tabs">
+  <nav class="tabs segmented big" id="tabs" aria-label="Telas da biblioteca">
+    <button data-tab="home">Início</button>
     <button data-tab="lido">Lidos <span class="count" id="count-lido"></span></button>
     <button data-tab="lendo">Lendo <span class="count" id="count-lendo"></span></button>
     <button data-tab="quero">Quero ler <span class="count" id="count-quero"></span></button>
@@ -76,6 +78,7 @@
   <button class="btn small ghost" id="btn-banner-snooze">Agora não</button>
 </div>
 
+<main id="home" class="home" hidden></main>
 <main id="list" class="list"></main>
 <div id="empty" class="empty" hidden></div>
 
@@ -132,6 +135,7 @@
         <label class="field">Série<input id="f-series" placeholder="Ex.: Crônicas de Duna" list="series-list" autocomplete="off"><datalist id="series-list"></datalist></label>
         <label class="field">Volume nº<input id="f-volume" inputmode="decimal" placeholder="Ex.: 1 ou 1,5"></label>
       </div>
+      <label class="field check-field"><input type="checkbox" id="f-favorite"> ★ Favorito (aparece na prateleira da tela inicial)</label>
       <label class="field">Etiquetas (separadas por vírgula)<input id="f-tags" placeholder="Ex.: favorito, emprestar, reler" autocomplete="off"></label>
       <div class="grid2">
         <label class="field">Formato<select id="f-format">

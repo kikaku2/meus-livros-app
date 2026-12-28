@@ -186,6 +186,8 @@ function sanitizeBook(raw, now, issues){
     loanSince: loanSince && isValidDateStr(loanSince) ? loanSince : '',
     synopsis: String(raw.synopsis || '').replace(/\s+/g, ' ').trim().slice(0, 8000),
     olKey: /^\/works\/OL\d+W$/.test(String(raw.olKey || '')) ? String(raw.olKey) : '',
+    favorite: raw.favorite === true || raw.favorite === 1 ||
+      normalize(raw.favorite) === 'true' || normalize(raw.favorite) === 'sim',
     comment: String(raw.comment || '').trim().slice(0, 5000),
     publisher: String(raw.publisher || '').trim().slice(0, 200),
     year: year && year <= 2100 ? year : null,
@@ -266,6 +268,7 @@ function mergeBooks(existing, incomingRaw){
       if (!found[f] && inc[f]) found[f] = inc[f];
     if (found.seriesVolume == null && inc.seriesVolume != null) found.seriesVolume = inc.seriesVolume;
     if (found.owned == null && inc.owned != null) found.owned = inc.owned;
+    if (inc.favorite) found.favorite = true;
     if (found.queuePos == null && inc.queuePos != null && found.status === 'quero') found.queuePos = inc.queuePos;
     const rKey = r => (r.started||'') + '|' + (r.finished||'');
     for (const r of inc.readings)
@@ -690,7 +693,9 @@ function csvToBooks(text){
     let status = cShelf ? shelfStatus(r[cShelf]) : null;
     if (!status) for (const sh of shelves){ status = shelfStatus(sh); if (status) break; }
     if (!status) status = 'lido';
-    const tags = shelves.filter(sh => !shelfStatus(sh));
+    const favorite = shelves.some(sh => /^(favorites?|favoritos?)$/.test(normalize(sh)));
+    const tags = shelves.filter(sh => !shelfStatus(sh) &&
+      !/^(favorites?|favoritos?)$/.test(normalize(sh)));
     let rating = null;
     if (cRating && r[cRating]){
       const n = parseFloat(String(r[cRating]).replace(',', '.'));
@@ -706,7 +711,7 @@ function csvToBooks(text){
     if (isFinite(rc) && rc > 1 && finishedDate)
       for (let i = 1; i < rc; i++) readings.push({ started: '', finished: finishedDate });
     books.push({
-      title, series, seriesVolume,
+      title, series, seriesVolume, favorite,
       author: cAuthor ? r[cAuthor] : '',
       status, rating, tags,
       isbn: cIsbn ? r[cIsbn].replace(/^="?|"?$/g, '') : '',
@@ -737,7 +742,9 @@ function booksToCsv(books){
     lines.push([title, b.author, b.isbn,
       b.rating != null ? String(b.rating / 2).replace('.', ',') : '',
       b.pages || '', b.finishedDate || '', b.startedDate || '',
-      shelf[b.status] || '', (b.tags || []).join(', '), b.publisher || '',
+      shelf[b.status] || '',
+      [...(b.favorite ? ['favorites'] : []), ...(b.tags || [])].join(', '),
+      b.publisher || '',
       b.year || '', FORMATS[b.format] || '', b.comment || '',
       readCount(b) || ''].map(cell).join(','));
   }
@@ -748,6 +755,40 @@ function extractSynopsis(data){
   const d = data && data.description;
   const text = typeof d === 'string' ? d : (d && typeof d.value === 'string' ? d.value : '');
   return text.replace(/\s+/g, ' ').trim().slice(0, 8000);
+}
+
+/* ---------- Pacote C: prateleiras da home e hero ---------- */
+/* Selecao/ordenacao das prateleiras (limitadas p/ acervo grande).
+   Prateleira vazia nao aparece na tela. */
+function homeShelves(books, limit){
+  const n = parseIntOrNull(limit) || 12;
+  const byUpdated = (a,b) => String(b.updatedAt||b.createdAt||'')
+    .localeCompare(String(a.updatedAt||a.createdAt||''));
+  const byTitle = (a,b) => normalize(a.title).localeCompare(normalize(b.title));
+  return {
+    continuar: books.filter(b => b.status === 'lendo')
+      .sort(byUpdated).slice(0, n),
+    fila: queueOrder(books).slice(0, n),
+    favoritos: books.filter(b => b.favorite)
+      .sort((a,b) => (b.rating ?? -1) - (a.rating ?? -1) || byUpdated(a,b))
+      .slice(0, n),
+    topNotas: books.filter(b => b.rating != null)
+      .sort((a,b) => b.rating - a.rating || byTitle(a,b)).slice(0, n),
+    recentes: books.filter(b => b.status === 'lido')
+      .sort((a,b) => String(b.finishedDate||'').localeCompare(String(a.finishedDate||'')) || byUpdated(a,b))
+      .slice(0, n)
+  };
+}
+/* Estimativa do hero: dias para terminar (lendo/pausado, pelo que
+   falta) ou para ler inteiro (quero ler), no ritmo do diario.
+   Sem ritmo conhecido, null (a tela mostra outra informacao). */
+function heroEstimateDays(book, pagesPerDay){
+  const total = parseIntOrNull(book.pages);
+  if (!total || !(pagesPerDay > 0)) return null;
+  const cur = ['lendo','pausado'].includes(book.status)
+    ? (parseIntOrNull(book.currentPage) || 0) : 0;
+  if (cur >= total) return null;
+  return Math.max(1, Math.ceil((total - cur) / pagesPerDay));
 }
 
 if (typeof module !== 'undefined' && module.exports){
@@ -761,15 +802,16 @@ if (typeof module !== 'undefined' && module.exports){
     logReading, diaryStats, estimateFinish, finishedInYear, goalProgress,
     monthlyFinished, ratingDistribution, nextInSeries, readCount,
     parseCsv, csvDate, splitSeriesFromTitle, csvToBooks, booksToCsv,
-    extractSynopsis, sanitizeTags, parseVolume, STATUS, FORMATS };
+    extractSynopsis, sanitizeTags, parseVolume, STATUS, FORMATS,
+    homeShelves, heroEstimateDays };
 }
 
 /* ---------- app (navegador / WebView) ---------- */
 if (typeof document !== 'undefined'){
 const $ = id => document.getElementById(id);
 const state = {
-  books: [], tab: 'lido', view: 'capas', theme: 'classica', sort: 'recentes',
-  search: '', genre: '', tag: '', goal: {}, editingId: null, formStatus: 'lido', formGenres: [], formOlKey: '',
+  books: [], screen: 'home', tab: 'lido', view: 'capas', theme: 'classica', sort: 'recentes',
+  search: '', genre: '', tag: '', favOnly: false, goal: {}, editingId: null, formStatus: 'lido', formGenres: [], formOlKey: '',
   formCoverData: '', formCoverUrl: '', formCandidateGenres: [],
   storageBlocked: false, lastBackupAt: '', backupSnoozeUntil: ''
 };
@@ -870,8 +912,9 @@ function coverColor(title){
 function coverHtml(book, showScore){
   const src = book.coverData || book.coverUrl;
   const score = showScore && book.rating != null ? `<span class="score">${fmtRating(book.rating)}</span>` : '';
-  if (src) return `<div class="cover-wrap"><img class="cover-bg" src="${esc(src)}" alt="" loading="lazy" decoding="async"><img class="cover-img" src="${esc(src)}" alt="Capa de ${esc(book.title)}" loading="lazy" decoding="async" onerror="this.closest('.cover-wrap').classList.add('broken')"><div class="generated cover-fallback" style="background:${coverColor(book.title)}"><div class="g-title">${esc(book.title)}</div><div class="g-author">${esc(book.author)}</div></div>${score}</div>`;
-  return `<div class="cover-wrap"><div class="generated" style="background:${coverColor(book.title)}"><div class="g-title">${esc(book.title)}</div><div class="g-author">${esc(book.author)}</div></div>${score}</div>`;
+  const fav = book.favorite ? '<span class="fav-star" aria-label="Favorito">★</span>' : '';
+  if (src) return `<div class="cover-wrap"><img class="cover-bg" src="${esc(src)}" alt="" loading="lazy" decoding="async"><img class="cover-img" src="${esc(src)}" alt="Capa de ${esc(book.title)}" loading="lazy" decoding="async" onerror="this.closest('.cover-wrap').classList.add('broken')"><div class="generated cover-fallback" style="background:${coverColor(book.title)}"><div class="g-title">${esc(book.title)}</div><div class="g-author">${esc(book.author)}</div></div>${score}${fav}</div>`;
+  return `<div class="cover-wrap"><div class="generated" style="background:${coverColor(book.title)}"><div class="g-title">${esc(book.title)}</div><div class="g-author">${esc(book.author)}</div></div>${score}${fav}</div>`;
 }
 function badgesHtml(b){
   const out = [];
@@ -895,17 +938,98 @@ function metaLine(b){
   return parts.join('<br>') + badgesHtml(b);
 }
 function visibleBooks(){
-  let arr = state.books.filter(b => b.status === state.tab);
+  let arr = state.favOnly ? state.books.filter(b => b.favorite)
+    : state.books.filter(b => b.status === state.tab);
   if (state.genre) arr = arr.filter(b => (b.genres||[]).some(g => normalize(g) === normalize(state.genre)));
   if (state.tag) arr = arr.filter(b => (b.tags||[]).some(t => normalize(t) === normalize(state.tag)));
   if (state.search) arr = arr.filter(b => bookMatchesSearch(b, state.search));
   return sortBooks(arr, state.sort);
 }
+function shelfBookHtml(b, meta){
+  const pct = ['lendo','pausado'].includes(b.status) ? progressPct(b) : null;
+  return `<button class="shelf-book" data-id="${esc(b.id)}"
+      aria-label="${esc(b.title)}${b.author ? ', de ' + esc(b.author) : ''}">
+    ${coverHtml(b, true)}
+    <span class="shelf-title">${esc(b.title)}</span>
+    <span class="shelf-meta">${meta}</span>
+    ${pct != null ? `<span class="mini-progress"><span style="width:${pct}%"></span></span>` : ''}
+  </button>`;
+}
+function renderHome(){
+  const home = $('home');
+  if (!state.books.length){
+    home.innerHTML = `<div class="home-empty">
+      <div class="big">Sua biblioteca começa aqui 📚</div>
+      <p>Cadastre o primeiro livro — a busca acha capa, autor e
+      gêneros pra você — ou importe um backup/lista que já tenha.</p>
+      <div class="home-empty-actions">
+        <button class="btn primary" id="home-add">+ Cadastrar livro</button>
+        <button class="btn" id="home-import">Importar backup/lista</button>
+      </div></div>`;
+    $('home-add').onclick = () => openForm(null);
+    $('home-import').onclick = () => {
+      renderStats(); $('import-result').textContent = '';
+      openSheet('stats-backdrop');
+    };
+    return;
+  }
+  const year = new Date().getFullYear();
+  const goal = goalProgress(state.books, state.goal, year);
+  const goalCard = (goal.goalBooks || goal.goalPages) ? `
+    <button class="goal-card" id="home-goal" aria-label="Meta de leitura de ${year}: ver estatísticas">
+      <span class="goal-line">🎯 Meta de ${year}${
+        goal.goalBooks ? ` · ${goal.booksDone} de ${goal.goalBooks} livros` : ''}${
+        goal.goalPages ? ` · ${goal.pagesDone.toLocaleString('pt-BR')} de ${goal.goalPages.toLocaleString('pt-BR')} páginas` : ''}</span>
+      <span class="goal-bar"><span style="width:${goal.booksPct ?? goal.pagesPct ?? 0}%"></span></span>
+    </button>` : `
+    <button class="goal-card" id="home-goal" aria-label="Definir meta de leitura do ano">
+      <span class="goal-line">🎯 Defina sua meta de leitura de ${year}</span>
+      <span class="goal-sub">Livros ou páginas no ano, com barra de progresso aqui na tela inicial.</span>
+    </button>`;
+  const sh = homeShelves(state.books, 12);
+  const shelf = (title, books, goto, meta) => !books.length ? '' : `
+    <section class="shelf" aria-label="${title}">
+      <div class="shelf-head"><h2>${title}</h2>
+        <button class="shelf-all" data-goto="${goto}">ver tudo ›</button></div>
+      <div class="shelf-row">${books.map(b => shelfBookHtml(b, meta(b))).join('')}</div>
+    </section>`;
+  home.innerHTML = goalCard +
+    shelf('Continuar lendo', sh.continuar, 'lendo', b =>
+      b.currentPage ? `pág. ${b.currentPage}${b.pages ? ' de ' + b.pages : ''}` : esc(b.author)) +
+    shelf('Próximos da fila', sh.fila, 'quero', b =>
+      `#${b.queuePos ?? '–'} na fila${b.pages ? ' · ' + b.pages + ' pág.' : ''}`) +
+    shelf('Favoritos', sh.favoritos, 'favoritos', b =>
+      b.rating != null ? `★ ${fmtRating(b.rating)} · ${STATUS[b.status].toLowerCase()}` : STATUS[b.status]) +
+    shelf('Top notas', sh.topNotas, 'top', b =>
+      `nota ${fmtRating(b.rating)}${b.author ? ' · ' + esc(b.author) : ''}`) +
+    shelf('Lidos recentes', sh.recentes, 'lido', b =>
+      b.finishedDate ? 'lido em ' + fmtDate(b.finishedDate) : esc(b.author));
+  $('home-goal').onclick = () => {
+    renderStats(); $('import-result').textContent = '';
+    openSheet('stats-backdrop');
+  };
+  for (const el of home.querySelectorAll('[data-id]'))
+    el.onclick = () => openDetail(el.dataset.id);
+  for (const el of home.querySelectorAll('[data-goto]'))
+    el.onclick = () => gotoShelf(el.dataset.goto);
+}
+function gotoShelf(where){
+  state.genre = ''; state.tag = ''; state.favOnly = false;
+  if (where === 'favoritos'){ state.favOnly = true; state.sort = 'nota'; }
+  else if (where === 'top'){ state.tab = 'lido'; state.screen = 'list'; state.sort = 'nota'; }
+  else state.tab = where;
+  state.screen = 'list';
+  render(); persistSettings();
+  window.scrollTo(0, 0);
+}
 function render(){
   document.documentElement.dataset.theme = state.theme;
   document.querySelector('meta[name="theme-color"]').content =
     state.theme === 'noturna' ? '#10131f' : state.theme === 'editorial' ? '#0f766e' : '#8a5a2b';
-  for (const btn of $('tabs').children) btn.classList.toggle('on', btn.dataset.tab === state.tab);
+  document.body.dataset.screen = state.screen;
+  for (const btn of $('tabs').children) btn.classList.toggle('on',
+    btn.dataset.tab === 'home' ? state.screen === 'home'
+      : state.screen === 'list' && !state.favOnly && btn.dataset.tab === state.tab);
   for (const btn of $('view-seg').children) btn.classList.toggle('on', btn.dataset.view === state.view);
   for (const btn of $('theme-seg').children) btn.classList.toggle('on', btn.dataset.themeVal === state.theme);
   $('sort').value = state.sort;
@@ -943,17 +1067,28 @@ function render(){
   const tagCounts = new Map();
   for (const b of state.books) if (b.status === state.tab)
     for (const t of b.tags || []) tagCounts.set(t, (tagCounts.get(t)||0)+1);
-  $('tag-chips').innerHTML = tagCounts.size
+  if (state.favOnly)
+    $('tag-chips').innerHTML =
+      '<button class="chip on" id="fav-chip" aria-pressed="true">★ Favoritos ×</button>';
+  else $('tag-chips').innerHTML = tagCounts.size
     ? [`<button class="chip ${!state.tag?'on':''}" data-tag="">Todas etiquetas</button>`]
       .concat([...tagCounts.entries()].sort((a,b)=>b[1]-a[1])
         .map(([t,c]) => `<button class="chip ${normalize(state.tag)===normalize(t)?'on':''}" data-tag="${esc(t)}">#${esc(t)} (${c})</button>`)).join('')
     : '';
   for (const chip of $('tag-chips').children)
-    chip.onclick = () => { state.tag = chip.dataset.tag; render(); };
+    chip.onclick = chip.id === 'fav-chip'
+      ? () => { state.favOnly = false; render(); }
+      : () => { state.tag = chip.dataset.tag; render(); };
 
   const banner = $('backup-banner');
   if (banner) banner.hidden = state.storageBlocked ||
     !backupReminderDue(state.lastBackupAt, state.backupSnoozeUntil, state.books.length);
+  if (state.screen === 'home'){
+    $('list').hidden = true; $('empty').hidden = true; $('home').hidden = false;
+    renderHome();
+    return;
+  }
+  $('home').hidden = true; $('list').hidden = false;
   const books = visibleBooks();
   const list = $('list');
   list.className = 'list ' + state.view;
@@ -974,10 +1109,10 @@ function render(){
     return;
   }
   if (state.view === 'planilha'){
-    list.innerHTML = `<div class="table-head"><span></span><span>Título · autor</span><span style="text-align:right">${(state.tab==='lendo'||state.tab==='pausado'||state.tab==='abandonei')?'Progresso':'Nota'}</span><span style="text-align:right">Páginas</span></div>` +
+    list.innerHTML = `<div class="table-head"><span></span><span>Título · autor</span><span style="text-align:right">${(state.tab==='lendo'||state.tab==='pausado'||state.tab==='abandonei')?'Progresso':state.tab==='quero'?'Gêneros':'Nota'}</span><span style="text-align:right">Páginas</span></div>` +
       books.map(b => `<button class="row-line" data-id="${esc(b.id)}">${coverHtml(b,false)}
-        <span><span class="row-title">${esc(b.title)}</span><br><span class="row-sub">${esc(b.author)}${b.genres?.length ? ' · ' + esc(b.genres.join(', ')) : ''}</span></span>
-        <span class="row-num">${['lendo','pausado','abandonei'].includes(b.status) ? (progressPct(b) != null ? progressPct(b)+'%' : '—') : fmtRating(b.rating)}</span>
+        <span><span class="row-title">${b.favorite ? '★ ' : ''}${esc(b.title)}</span><br><span class="row-sub">${esc(b.author)}${b.genres?.length ? ' · ' + esc(b.genres.join(', ')) : ''}</span></span>
+        <span class="row-num">${['lendo','pausado','abandonei'].includes(b.status) ? (progressPct(b) != null ? progressPct(b)+'%' : '—') : b.status === 'quero' ? esc((b.genres||[]).join(', ') || '—') : fmtRating(b.rating)}</span>
         <span class="row-pages">${b.pages || '—'}</span></button>`).join('');
   } else {
     list.innerHTML = books.map(b => {
@@ -1000,8 +1135,13 @@ function openSheet(id){
   if (i >= 0) sheetStack.splice(i, 1);
   sheetStack.push(id);
 }
+let savedScrollY = null;
 function closeSheet(id){
   $(id).hidden = true;
+  if (id === 'detail-backdrop' && savedScrollY != null){
+    const y = savedScrollY; savedScrollY = null;
+    requestAnimationFrame(() => window.scrollTo(0, y));
+  }
   const i = sheetStack.indexOf(id);
   if (i >= 0) sheetStack.splice(i, 1);
 }
@@ -1049,6 +1189,7 @@ async function fetchSynopsis(book){
 }
 function openDetail(id){
   const b = state.books.find(x => x.id === id); if (!b) return;
+  if ($('detail-backdrop').hidden) savedScrollY = window.scrollY;
   detailId = id;
   const pct = progressPct(b);
   const diary = diaryStats(state.books);
@@ -1092,27 +1233,80 @@ function openDetail(id){
       `<button class="btn small" id="d-up" ${i <= 0 ? 'disabled' : ''}>↑ Subir</button>`,
       `<button class="btn small" id="d-down" ${i >= q.length - 1 ? 'disabled' : ''}>↓ Descer</button>`);
   }
+  const heroDays = heroEstimateDays(b, diary.pagesPerDay);
+  const heroCards = [
+    [b.rating != null ? fmtRating(b.rating) : '—', 'sua nota'],
+    [b.pages ? String(b.pages) : '—', 'páginas'],
+    b.status === 'lendo' || b.status === 'pausado'
+      ? [pct != null ? pct + '%' : '—',
+         diary.streak ? `lido · 🔥 ${diary.streak} dia(s)` : 'lido']
+      : b.status === 'quero'
+        ? [heroDays ? '~' + heroDays + ' dia(s)' : (b.queuePos ? '#' + b.queuePos : '—'),
+           heroDays ? 'pra ler no seu ritmo' : 'na fila']
+        : b.status === 'lido'
+          ? [readCount(b) > 1 ? readCount(b) + '×' : (b.finishedDate ? b.finishedDate.slice(0,4) : '✓'),
+             readCount(b) > 1 ? 'vezes lido' : 'ano em que leu']
+          : [b.currentPage ? 'pág. ' + b.currentPage : '—', 'onde parou']
+  ];
+  const heroChips = [
+    ...(b.genres || []),
+    ...(b.tags || []).map(t => '#' + t),
+    ...(b.status === 'quero' && b.queuePos ? ['#' + b.queuePos + ' na fila'] : []),
+    ...(b.series ? [b.series + (b.seriesVolume != null
+      ? ' #' + String(b.seriesVolume).replace('.', ',') : '')] : []),
+    ...(readCount(b) > 1 ? ['lido ' + readCount(b) + '×'] : []),
+    ...(b.loanTo ? ['emprestado p/ ' + b.loanTo] : [])
+  ];
+  const coverSrc = b.coverData || b.coverUrl;
   $('detail-content').innerHTML = `
-    <div class="detail-head">${coverHtml(b, true)}
-      <div><div class="detail-title">${esc(b.title)}</div>
-      <div class="detail-author">${esc(b.author)}</div>
-      <div class="detail-actions">${mainAction}${extra.join('')}</div></div>
+    <div class="hero">
+      ${coverSrc
+        ? `<img class="hero-bg" src="${esc(coverSrc)}" alt="" aria-hidden="true"
+             onerror="this.remove()">`
+        : `<div class="hero-bg" style="background:${coverColor(b.title)}" aria-hidden="true"></div>`}
+      <div class="hero-top">
+        <button class="hero-btn" id="d-back" aria-label="Voltar">← Voltar</button>
+        <button class="hero-btn fav ${b.favorite ? 'on' : ''}" id="d-fav"
+          aria-pressed="${!!b.favorite}"
+          aria-label="${b.favorite ? 'Desmarcar favorito' : 'Marcar como favorito'}">
+          ${b.favorite ? '★ Favorito' : '☆ Favoritar'}</button>
+      </div>
+      <div class="hero-cover">${coverHtml(b, false)}</div>
     </div>
-    ${pct != null && ['lendo','pausado'].includes(b.status) ? `<div class="progress-line"><div class="progress-bar"><div style="width:${pct}%"></div></div><span>${pct}%</span></div>` : ''}
-    ${['lendo','pausado'].includes(b.status) ? `<div class="page-update">
-      <label>Li até a página <input id="d-page" inputmode="numeric" value="${b.currentPage || ''}"></label>
-      <button class="btn small primary" id="d-page-save">Registrar hoje</button>
-      ${diary.streak ? `<span class="badge">🔥 ${diary.streak} dia(s) seguidos</span>` : ''}
-    </div>` : ''}
-    <div class="detail-rows">${rows.map(([k,v]) => `<div><b>${k}:</b> ${esc(v)}</div>`).join('')}</div>
-    ${next ? `<p class="hint">Próximo da série: <button class="chip" id="d-next">${esc(next.title)}${next.seriesVolume != null ? ' #' + String(next.seriesVolume).replace('.', ',') : ''}</button></p>` : ''}
-    ${b.synopsis ? `<h3>Sinopse</h3><p class="synopsis">${esc(b.synopsis)}</p>`
-      : (b.olKey || b.isbn) ? '<button class="btn" id="d-synopsis">Buscar sinopse (Open Library)</button>' : ''}
-    <div class="form-actions">
-      <button class="btn danger" id="d-delete">Apagar</button><span class="spacer"></span>
-      <button class="btn primary" id="d-edit">Editar</button>
+    <div class="detail-body">
+      <div class="detail-title">${esc(b.title)}</div>
+      <div class="detail-author">${esc(b.author)}${b.publisher ? ' · ' + esc(b.publisher) : ''}${b.pages ? ' · ' + b.pages + ' pág.' : ''}</div>
+      ${heroChips.length ? `<div class="hero-chips">${heroChips.map(c =>
+        `<span class="badge">${esc(c)}</span>`).join('')}</div>` : ''}
+      <div class="hero-stats">${heroCards.map(([n,l]) =>
+        `<div class="hero-stat"><b>${esc(n)}</b><span>${esc(l)}</span></div>`).join('')}</div>
+      <div class="detail-actions main">${mainAction}${extra.join('')}</div>
+      ${pct != null && ['lendo','pausado'].includes(b.status) ? `<div class="progress-line"><div class="progress-bar"><div style="width:${pct}%"></div></div><span>${pct}%</span></div>` : ''}
+      ${['lendo','pausado'].includes(b.status) ? `<div class="page-update">
+        <label>Li até a página <input id="d-page" inputmode="numeric" value="${b.currentPage || ''}"></label>
+        <button class="btn small primary" id="d-page-save">Registrar hoje</button>
+        ${diary.streak ? `<span class="badge">🔥 ${diary.streak} dia(s) seguidos</span>` : ''}
+      </div>` : ''}
+      <div class="detail-rows">${rows.map(([k,v]) => `<div><b>${k}:</b> ${esc(v)}</div>`).join('')}</div>
+      ${next ? `<p class="hint">Próximo da série: <button class="chip" id="d-next">${esc(next.title)}${next.seriesVolume != null ? ' #' + String(next.seriesVolume).replace('.', ',') : ''}</button></p>` : ''}
+      ${b.synopsis ? `<h3>Sinopse</h3><p class="synopsis">${esc(b.synopsis)}</p>`
+        : (b.olKey || b.isbn) ? '<button class="btn" id="d-synopsis">Buscar sinopse (Open Library)</button>' : ''}
+      <div class="form-actions">
+        <button class="btn danger" id="d-delete">Apagar</button><span class="spacer"></span>
+        <button class="btn primary" id="d-edit">Editar</button>
+      </div>
     </div>`;
   openSheet('detail-backdrop');
+  $('detail-backdrop').querySelector('.sheet').scrollTop = 0;
+  $('d-back').onclick = () => closeSheet('detail-backdrop');
+  $('d-fav').onclick = async () => {
+    const updated = state.books.map(x => x.id === b.id
+      ? { ...x, favorite: !x.favorite, updatedAt: new Date().toISOString() } : x);
+    if (await commitBooks(updated)){
+      toast(b.favorite ? 'Removido dos favoritos.' : '★ Favorito! Ele aparece na tela inicial.');
+      openDetail(b.id);
+    }
+  };
   $('d-edit').onclick = () => { closeSheet('detail-backdrop'); openForm(b); };
   $('d-delete').onclick = () => deleteBook(b);
   if (next) $('d-next').onclick = () => openDetail(next.id);
@@ -1134,7 +1328,7 @@ function openDetail(id){
       ? { ...logReading(x, page), status: 'lendo',
           startedDate: x.startedDate || localDateStr(),
           updatedAt: new Date().toISOString() } : x);
-    state.tab = 'lendo';
+    state.tab = 'lendo'; state.screen = 'list';
     if (await commitBooks(updated)){
       await persistSettings();
       toast('Registrado no diário de leitura. 📖');
@@ -1151,7 +1345,7 @@ function openDetail(id){
       ? { ...x, status, queuePos: status === 'quero' ? x.queuePos : null,
           startedDate: status === 'lendo' && !x.startedDate ? localDateStr() : x.startedDate,
           updatedAt: new Date().toISOString() } : x);
-    state.tab = tab;
+    state.tab = tab; state.screen = 'list';
     closeSheet('detail-backdrop');
     if (await commitBooks(renumberQueue(updated))) await persistSettings();
   };
@@ -1167,13 +1361,13 @@ function openDetail(id){
     if (book.status === 'quero' || book.status === 'pausado' || book.status === 'abandonei'){
       book.status = 'lendo'; book.queuePos = null;
       if (!book.startedDate) book.startedDate = localDateStr();
-      state.tab = 'lendo';
+      state.tab = 'lendo'; state.screen = 'list';
     } else if (book.status === 'lendo'){
       book.status = 'lido';
       book.finishedDate = book.finishedDate || localDateStr();
       if (book.pages) Object.assign(book, logReading(book, book.pages));
       book.currentPage = null;
-      state.tab = 'lido';
+      state.tab = 'lido'; state.screen = 'list';
       book.updatedAt = new Date().toISOString();
       closeSheet('detail-backdrop');
       if (await commitBooks(renumberQueue(books))){
@@ -1188,7 +1382,7 @@ function openDetail(id){
         .filter(r => r.started || r.finished);
       book.status = 'lendo'; book.currentPage = null;
       book.startedDate = localDateStr(); book.finishedDate = '';
-      state.tab = 'lendo';
+      state.tab = 'lendo'; state.screen = 'list';
     }
     book.updatedAt = new Date().toISOString();
     closeSheet('detail-backdrop');
@@ -1257,6 +1451,7 @@ function openForm(book){
   $('f-series').value = book?.series || '';
   $('f-volume').value = book?.seriesVolume != null ? String(book.seriesVolume).replace('.', ',') : '';
   $('f-tags').value = (book?.tags || []).join(', ');
+  $('f-favorite').checked = !!book?.favorite;
   $('f-format').value = book?.format || '';
   $('f-owned').value = book?.owned === true ? 'sim' : book?.owned === false ? 'nao' : '';
   $('f-location').value = book?.location || '';
@@ -1349,7 +1544,7 @@ $('book-form').addEventListener('submit', async e => {
     owned: $('f-owned').value === 'sim' ? true : $('f-owned').value === 'nao' ? false : null,
     location: $('f-location').value, loanTo: $('f-loanto').value,
     loanSince: $('f-loansince').value, synopsis: $('f-synopsis').value,
-    olKey: state.formOlKey,
+    olKey: state.formOlKey, favorite: $('f-favorite').checked,
     createdAt: existing?.createdAt
   });
   /* página atual nova alimenta o diário de leitura */
@@ -1368,7 +1563,7 @@ $('book-form').addEventListener('submit', async e => {
   const newBooks = renumberQueue(existing
     ? state.books.map(x => x.id === existing.id ? book : x)
     : [book, ...state.books]);
-  state.tab = book.status;
+  state.tab = book.status; state.screen = 'list'; state.favOnly = false;
   if (await commitBooks(newBooks)){
     closeSheet('form-backdrop');
     await persistSettings();
@@ -1577,6 +1772,24 @@ function renderStats(){
   const dist = ratingDistribution(state.books);
   const maxDist = Math.max(1, ...dist);
   const lent = state.books.filter(b => b.loanTo);
+  const favCount = state.books.filter(b => b.favorite).length;
+  /* donut de gêneros (conic-gradient, sem biblioteca) */
+  const genreEntries = [...byGenre.values()].sort((a,b)=>b.n-a.n);
+  const genreTotal = genreEntries.reduce((a,e)=>a+e.n,0);
+  const donutColors = ['#b07d2b','#0f766e','#8a2f23','#274156','#6b4a8a','#3d5a3a','#a06a1c','#20555c'];
+  let donutAcc = 0;
+  const donutStops = genreEntries.slice(0,8).map((e,i) => {
+    const from = donutAcc / Math.max(1,genreTotal) * 360;
+    donutAcc += e.n;
+    const to = donutAcc / Math.max(1,genreTotal) * 360;
+    return `${donutColors[i % donutColors.length]} ${from}deg ${to}deg`;
+  }).join(', ');
+  const donutHtml = genreTotal ? `<div class="donut-wrap">
+      <div class="donut" role="img" aria-label="Distribuição por gênero"
+        style="background:conic-gradient(${donutStops})"></div>
+      <div class="donut-legend">${genreEntries.slice(0,8).map((e,i) =>
+        `<div><span class="dot" style="background:${donutColors[i % donutColors.length]}"></span>${esc(e.label)} · ${e.n}</div>`).join('')}</div>
+    </div>` : '';
   const goalHtml = (goal.goalBooks || goal.goalPages) ? `
     <h3>Meta de ${year}</h3>
     ${goal.goalBooks ? `<div>${goal.booksDone} de ${goal.goalBooks} livros (${goal.booksPct}%)</div>
@@ -1594,6 +1807,7 @@ function renderStats(){
       <div class="stat"><div class="n">${ratingCount ? fmtRating(ratingSum/ratingCount) : '—'}</div><div class="l">nota média</div></div>
       <div class="stat"><div class="n">${diary.streak ? '🔥 ' + diary.streak : '—'}</div><div class="l">dias seguidos lendo</div></div>
       <div class="stat"><div class="n">${diary.pagesPerDay ? String(diary.pagesPerDay).replace('.', ',') : '—'}</div><div class="l">páginas/dia (30 dias)</div></div>
+      <div class="stat"><div class="n">${favCount ? '★ ' + favCount : '—'}</div><div class="l">favoritos</div></div>
     </div>
     ${goalHtml}
     ${best ? `<p class="hint">Maior nota: <strong>${esc(best.title)}</strong> (${fmtRating(best.rating)})</p>` : ''}
@@ -1604,7 +1818,7 @@ function renderStats(){
       `<div class="m"><span class="mv">${n || ''}</span><div class="bar" style="height:${Math.max(2, Math.round(n / maxMonth * 62))}px"></div><span class="ml">${monthNames[i]}</span></div>`).join('')}</div>
     <h3>Distribuição de notas</h3>
     ${dist.map((n, nota) => n ? `<div class="bar-row"><span>Nota ${nota}</span><span class="bar-track"><div style="width:${Math.round(n/maxDist*100)}%"></div></span><span>${n}</span></div>` : '').join('') || '<p class="hint">Nenhuma nota ainda.</p>'}
-    <h3>Por gênero (lidos e lendo)</h3>${bars(byGenre)}
+    <h3>Por gênero (lidos e lendo)</h3>${donutHtml}${bars(byGenre)}
     <h3>Por autor (lidos e lendo)</h3>${bars(byAuthor)}`;
   $('goal-books').value = state.goal.books || '';
   $('goal-pages').value = state.goal.pages || '';
@@ -1766,7 +1980,13 @@ $('btn-goal').onclick = async () => {
 
 /* ---------- controles principais ---------- */
 for (const btn of $('tabs').children) btn.onclick = () => {
-  state.tab = btn.dataset.tab; state.genre = ''; state.tag = ''; render(); persistSettings();
+  if (btn.dataset.tab === 'home'){ state.screen = 'home'; }
+  else {
+    state.screen = 'list'; state.tab = btn.dataset.tab;
+    state.genre = ''; state.tag = ''; state.favOnly = false;
+  }
+  render(); persistSettings();
+  window.scrollTo(0, 0);
 };
 for (const btn of $('view-seg').children) btn.onclick = () => {
   state.view = btn.dataset.view; render(); persistSettings();
@@ -1780,7 +2000,11 @@ $('fab').onclick = () => openForm(null);
 let searchTimer = null;
 $('search').addEventListener('input', e => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => { state.search = e.target.value; render(); }, 150);
+  searchTimer = setTimeout(() => {
+    state.search = e.target.value;
+    if (state.search.trim()) state.screen = 'list';
+    render();
+  }, 150);
 });
 $('btn-banner-backup').onclick = () => {
   renderStats(); $('import-result').textContent = '';
@@ -1840,7 +2064,7 @@ $('btn-roulette-start').onclick = async () => {
     ? { ...x, status: 'lendo', queuePos: null,
         startedDate: x.startedDate || localDateStr(),
         updatedAt: new Date().toISOString() } : x);
-  state.tab = 'lendo';
+  state.tab = 'lendo'; state.screen = 'list';
   closeSheet('roulette-backdrop');
   if (await commitBooks(renumberQueue(updated))){
     await persistSettings();
@@ -1848,6 +2072,18 @@ $('btn-roulette-start').onclick = async () => {
     openDetail(id);
   }
 };
+
+/* cabeçalho recolhível: título/resumo somem ao rolar nas listas;
+   abas + busca + filtros continuam acessíveis */
+let headerCompact = false;
+window.addEventListener('scroll', () => {
+  const y = window.scrollY;
+  const compact = headerCompact ? y > 60 : y > 150;
+  if (compact !== headerCompact){
+    headerCompact = compact;
+    $('top').classList.toggle('compact', compact);
+  }
+}, { passive: true });
 
 /* ---------- início ---------- */
 (async function init(){
