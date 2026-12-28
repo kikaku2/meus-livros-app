@@ -972,7 +972,7 @@ function renderHome(){
         <button class="btn" id="home-import">Importar backup/lista</button>
       </div></div>`;
     $('home-add').onclick = () => openForm(null);
-    $('home-import').onclick = () => openDrawer();
+    $('home-import').onclick = () => openDrawer(true);
     return;
   }
   const year = new Date().getFullYear();
@@ -1861,6 +1861,9 @@ $('btn-export').onclick = async () => {
 async function markBackupDone(){
   state.lastBackupAt = new Date().toISOString();
   state.backupSnoozeUntil = '';
+  const sub = $('drawer-last-backup');
+  if (sub) sub.textContent =
+    'Último backup em ' + fmtDate(state.lastBackupAt.slice(0, 10));
   await persistSettings();
   render();
 }
@@ -1998,11 +2001,62 @@ for (const btn of $('theme-seg').children) btn.onclick = () => {
 };
 $('btn-theme').onclick = () => { $('theme-row').hidden = !$('theme-row').hidden; };
 $('btn-stats').onclick = () => { renderStats(); openSheet('stats-backdrop'); };
-function openDrawer(){
+/* Seções expansíveis do menu lateral (v2.2): o backup fica oculto
+   atrás do item e só aparece ao tocar — padrão reutilizável para
+   futuras seções (basta repetir o bloco .menu-section no HTML).
+   Estado não persiste: cada abertura pelo ☰ vem recolhida; quem
+   chega pelo banner/home pedindo backup já abre expandido. */
+const menuSectionTimers = new Map();
+function setMenuSection(name, open, animate = true){
+  const section = document.querySelector(
+    `.menu-section[data-menu-section="${name}"]`);
+  if (!section) return;
+  const toggle = section.querySelector('.menu-section-toggle');
+  const panel = $(toggle.getAttribute('aria-controls'));
+  if (!panel) return;
+  clearTimeout(menuSectionTimers.get(name));
+  toggle.setAttribute('aria-expanded', String(open));
+  const reduced = window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!animate || reduced){
+    panel.hidden = !open;
+    panel.style.height = '';
+    return;
+  }
+  if (open){
+    panel.hidden = false;
+    const target = panel.scrollHeight;
+    panel.style.height = '0px';
+    requestAnimationFrame(() => {
+      panel.style.transition = 'height .2s ease';
+      panel.style.height = target + 'px';
+    });
+    menuSectionTimers.set(name, setTimeout(() => {
+      panel.style.transition = ''; panel.style.height = '';
+    }, 230));
+  } else {
+    panel.style.height = panel.scrollHeight + 'px';
+    requestAnimationFrame(() => {
+      panel.style.transition = 'height .2s ease';
+      panel.style.height = '0px';
+    });
+    menuSectionTimers.set(name, setTimeout(() => {
+      panel.hidden = true;
+      panel.style.transition = ''; panel.style.height = '';
+    }, 230));
+  }
+}
+document.querySelectorAll('.menu-section').forEach(section => {
+  const toggle = section.querySelector('.menu-section-toggle');
+  toggle.onclick = () => setMenuSection(section.dataset.menuSection,
+    toggle.getAttribute('aria-expanded') !== 'true');
+});
+function openDrawer(expandBackup = false){
   $('drawer-summary').textContent = $('summary').textContent;
   $('drawer-last-backup').textContent = state.lastBackupAt
-    ? 'Último backup exportado em ' + fmtDate(state.lastBackupAt.slice(0, 10)) + '.'
-    : 'Nenhum backup exportado ainda neste aparelho.';
+    ? 'Último backup em ' + fmtDate(state.lastBackupAt.slice(0, 10))
+    : 'Nenhum backup exportado ainda';
+  setMenuSection('backup', expandBackup, false);
   openSheet('drawer-backdrop');
 }
 $('btn-menu').onclick = () => openDrawer();
@@ -2019,7 +2073,7 @@ $('search').addEventListener('input', e => {
     render();
   }, 150);
 });
-$('btn-banner-backup').onclick = () => openDrawer();
+$('btn-banner-backup').onclick = () => openDrawer(true);
 $('btn-banner-snooze').onclick = async () => {
   state.backupSnoozeUntil = backupSnoozeUntil();
   $('backup-banner').hidden = true; /* some na hora, sem esperar gravar */

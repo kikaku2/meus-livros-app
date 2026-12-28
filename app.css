@@ -261,3 +261,20 @@ html,body{overflow-x:clip}
 .drawer-h3{font-family:var(--serif);margin:22px 0 8px}
 .menu-item{display:block;width:100%;text-align:left;margin-bottom:10px}
 .drawer .stack .btn{width:100%}
+/* v2.2: seções expansíveis do menu (backup recolhido por padrão,
+   padrão reutilizável para futuras seções do drawer) */
+.menu-section{margin-bottom:10px}
+.menu-section .menu-item{margin-bottom:0}
+.menu-section-toggle{display:flex;align-items:center;justify-content:space-between;
+  gap:10px;min-height:54px}
+.menu-item-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.menu-item-sub{font-size:12.5px;font-weight:500;color:var(--muted)}
+.menu-item-sub:empty{display:none}
+.menu-chevron{flex:0 0 auto;font-size:17px;color:var(--muted);
+  transition:transform .18s ease}
+.menu-section-toggle[aria-expanded="true"] .menu-chevron{transform:rotate(90deg)}
+.menu-section-panel{overflow:hidden;padding:2px 2px 4px}
+.menu-section-panel .hint{margin-top:10px}
+@media (prefers-reduced-motion:reduce){
+  .menu-chevron{transition:none}
+}

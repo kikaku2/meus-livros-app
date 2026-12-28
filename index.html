@@ -101,20 +101,36 @@
       </div>
       <button class="sheet-close drawer-close" data-close="drawer-backdrop" aria-label="Fechar menu">×</button>
     </div>
-    <button class="btn menu-item" id="btn-menu-stats">▦ Estatísticas e meta do ano</button>
-    <h3 class="drawer-h3">Backup e importação</h3>
-    <p class="hint">O backup é um arquivo JSON com os livros, capas e meta do ano, igual no Android e no iPhone. O CSV do Goodreads/Skoob entra juntando, sem duplicar. <strong>Importar juntando</strong> soma com o acervo atual sem duplicar (pelo ISBN ou título+autor) e sem apagar sua nota/comentário — serve também pra lista em lote. <strong>Restaurar substituindo</strong> troca o acervo inteiro pelo arquivo (com confirmação), pra voltar a um backup ou trocar de aparelho.</p>
-    <div class="stack">
-      <button class="btn primary" id="btn-export">Exportar backup</button>
-      <label class="btn file-btn center">Importar juntando (sem duplicar)<input type="file" id="import-input" accept=".json,application/json" hidden></label>
-      <label class="btn file-btn center danger-outline">Restaurar substituindo tudo<input type="file" id="restore-input" accept=".json,application/json" hidden></label>
-      <label class="btn file-btn center">Importar CSV (Goodreads / Skoob)<input type="file" id="csv-input" accept=".csv,text/csv" hidden></label>
-      <button class="btn" id="btn-export-csv">Exportar CSV (planilha)</button>
-      <p class="hint" id="import-result"></p>
-    </div>
-    <p class="hint">Seus livros ficam só neste aparelho, sem conta e sem nuvem. Guarde o backup num lugar seguro de vez em quando.</p>
-    <p class="hint" id="drawer-last-backup"></p>
-    <p class="hint">Meus Livros v2.1</p>
+    <!-- Itens do menu: simples (botão) ou seção expansível
+         (.menu-section com .menu-section-toggle + .menu-section-panel).
+         Para uma seção futura, copie o bloco do backup trocando
+         data-menu-section, aria-controls e o id do painel. -->
+    <nav class="drawer-nav" aria-label="Opções">
+      <button class="btn menu-item" id="btn-menu-stats">▦ Estatísticas e meta do ano</button>
+      <section class="menu-section" data-menu-section="backup">
+        <button class="btn menu-item menu-section-toggle" id="btn-menu-backup"
+          aria-expanded="false" aria-controls="menu-backup-panel">
+          <span class="menu-item-main">
+            <span>💾 Backup e importação</span>
+            <span class="menu-item-sub" id="drawer-last-backup"></span>
+          </span>
+          <span class="menu-chevron" aria-hidden="true">▸</span>
+        </button>
+        <div class="menu-section-panel" id="menu-backup-panel" hidden>
+          <p class="hint">O backup é um arquivo JSON com os livros, capas e meta do ano, igual no Android e no iPhone. O CSV do Goodreads/Skoob entra juntando, sem duplicar. <strong>Importar juntando</strong> soma com o acervo atual sem duplicar (pelo ISBN ou título+autor) e sem apagar sua nota/comentário — serve também pra lista em lote. <strong>Restaurar substituindo</strong> troca o acervo inteiro pelo arquivo (com confirmação), pra voltar a um backup ou trocar de aparelho.</p>
+          <div class="stack">
+            <button class="btn primary" id="btn-export">Exportar backup</button>
+            <label class="btn file-btn center">Importar juntando (sem duplicar)<input type="file" id="import-input" accept=".json,application/json" hidden></label>
+            <label class="btn file-btn center danger-outline">Restaurar substituindo tudo<input type="file" id="restore-input" accept=".json,application/json" hidden></label>
+            <label class="btn file-btn center">Importar CSV (Goodreads / Skoob)<input type="file" id="csv-input" accept=".csv,text/csv" hidden></label>
+            <button class="btn" id="btn-export-csv">Exportar CSV (planilha)</button>
+            <p class="hint" id="import-result"></p>
+          </div>
+          <p class="hint">Seus livros ficam só neste aparelho, sem conta e sem nuvem. Guarde o backup num lugar seguro de vez em quando.</p>
+        </div>
+      </section>
+    </nav>
+    <p class="hint">Meus Livros v2.2</p>
   </aside>
 </div>
 
