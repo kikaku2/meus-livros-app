@@ -317,3 +317,104 @@ html,body{overflow-x:clip}
 .show-more{grid-column:1/-1;width:100%;padding:14px;margin-top:2px}
 .list.planilha .show-more{margin-top:10px}
 .drawer .menu-section-panel>.btn.primary{width:100%;margin-top:12px}
+
+/* v2.5: visual clean aprovado — cabeçalho de uma linha, busca em
+   pílula, abas em texto sublinhado, meta em uma linha, home com
+   2 prateleiras + "Mais da biblioteca" recolhível, banner fino,
+   FAB circular, listas mais leves. Mesma estrutura nos 3 temas;
+   alvos de toque >= 40px e foco visível mantidos. */
+.top{padding:calc(6px + env(safe-area-inset-top)) 10px 4px}
+.top-row{align-items:center;gap:4px}
+.top-title{flex:1;text-align:center;font-size:19px;font-weight:650;margin:0}
+.icon-btn{border:0;background:transparent;border-radius:50%;font-size:19px}
+.icon-btn:active{background:var(--surface2)}
+.theme-row{margin:4px 6px 8px}
+.sticky-bar{padding:8px 16px 0;border-bottom:1px solid var(--border)}
+.search-row{margin-top:0}
+.search{border-radius:999px;padding:0 16px}
+.search input{padding:11px 0;font-size:15px}
+.tabs{display:flex;gap:2px;overflow-x:auto;scrollbar-width:none;margin-top:4px}
+.tabs::-webkit-scrollbar{display:none}
+.tabs button{flex:0 0 auto;border:0;background:transparent;color:var(--muted);
+  font:inherit;font-size:14.5px;font-weight:600;padding:12px 10px 10px;
+  cursor:pointer;white-space:nowrap;border-bottom:2px solid transparent;
+  min-height:44px}
+.tabs button.on{color:var(--text);font-weight:750;border-bottom-color:var(--accent)}
+.tabs .count{font-size:11.5px;font-weight:600;opacity:.75}
+.chips{padding:8px 0 10px;gap:7px}
+.chip{padding:6px 12px;font-size:12.5px;border-color:transparent;background:var(--surface2)}
+.chip.on{background:var(--accent)}
+.toolbar{padding:10px 16px 0}
+.toolbar-row{display:flex;gap:10px;align-items:center}
+.sort-select{flex:0 1 auto;border-radius:999px;padding:9px 10px;font-size:14px;
+  min-height:44px;max-width:150px}
+.views{flex:1;margin-top:0}
+.views button{font-size:12.5px;padding:8px 4px}
+.queue-row{margin:0 0 10px}
+.queue-row .btn{padding:8px 12px;min-height:40px;color:var(--accent);font-weight:750}
+/* banners finos de uma linha */
+.backup-banner,.session-banner{margin:10px 16px 0;padding:7px 8px 7px 14px;
+  border:1px solid var(--border);border-radius:999px;font-size:13px;flex-wrap:nowrap}
+.backup-banner span,.session-banner span{min-width:0;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.backup-banner .btn,.session-banner .btn{flex:0 0 auto;padding:8px 12px;
+  min-height:40px;border-radius:999px;font-size:13px}
+/* home clean */
+.home{padding:10px 0 12px}
+.goal-line-btn{display:block;width:calc(100% - 32px);margin:4px 16px 2px;
+  background:transparent;border:0;padding:10px 2px;color:var(--text);
+  font:inherit;text-align:left;cursor:pointer;min-height:44px}
+.goal-line-text{display:flex;justify-content:space-between;align-items:baseline;
+  gap:12px;font-size:13.5px;color:var(--muted)}
+.goal-line-text strong{color:var(--text);font-weight:700;white-space:nowrap}
+.goal-line-btn.invite .goal-line-text{color:var(--accent);font-weight:700}
+.goal-thin-bar{display:block;height:5px;background:var(--surface2);
+  border-radius:99px;overflow:hidden;margin-top:8px}
+.goal-thin-bar>span{display:block;height:100%;background:var(--accent);
+  border-radius:99px;transition:width .4s}
+.shelf{margin-top:22px}
+.shelf-head{align-items:center}
+.shelf-head h2{font-size:16.5px;font-weight:650}
+.shelf-head-actions{display:flex;align-items:center;gap:2px}
+.shelf-all{font-size:12.5px;font-weight:650;padding:10px 6px;min-height:44px}
+.shelf-row{gap:14px;padding:8px 16px 6px}
+.shelf-item{flex-basis:108px}
+.shelf-title{font-size:13.5px;margin-top:8px}
+.shelf-meta{font-size:11.5px}
+.shelf-book .cover-wrap{box-shadow:0 4px 14px rgba(0,0,0,.16)}
+.score{font-size:12.5px;padding:4px 7px;border-radius:8px;top:6px;right:6px}
+.fav-star{font-size:11px;padding:2px 5px}
+.shelf-play{width:40px;height:40px;bottom:56px}
+.featured-quote{display:block;width:calc(100% - 32px);margin:24px 16px 0;
+  background:transparent;border:0;border-left:3px solid var(--accent);
+  padding:4px 2px 4px 14px;text-align:left;color:var(--text);font:inherit;
+  cursor:pointer;min-height:44px}
+.featured-quote-text{display:-webkit-box;-webkit-line-clamp:3;
+  -webkit-box-orient:vertical;overflow:hidden;font-family:var(--serif);
+  font-style:italic;font-size:15.5px;line-height:1.55}
+.featured-quote-meta{display:block;font-size:12px;color:var(--muted);margin-top:6px}
+.more-library{margin-top:14px}
+.more-toggle{display:flex;align-items:center;justify-content:space-between;
+  width:calc(100% - 32px);margin:0 16px;background:transparent;border:0;
+  border-top:1px solid var(--border);padding:6px 2px;color:var(--text);
+  font:inherit;font-family:var(--serif);font-size:16.5px;font-weight:650;
+  cursor:pointer;min-height:52px;text-align:left}
+.more-toggle .menu-chevron{transition:transform .18s ease}
+.more-toggle[aria-expanded="true"] .menu-chevron{transform:rotate(90deg)}
+.more-library .shelf:first-child{margin-top:8px}
+/* listas mais leves: capa manda, cartão some */
+.list{padding:16px}
+.list.capas{gap:18px 14px}
+.card{background:transparent;border:0;padding:2px;border-radius:12px}
+.card .cover-wrap{box-shadow:0 4px 14px rgba(0,0,0,.14)}
+.card-title{font-size:15px;margin-top:8px}
+.card-author{font-size:12.5px}
+.card-meta{font-size:11.5px}
+.grade .card{padding:2px}
+.fab{width:56px;height:56px;padding:0;border-radius:50%;font-size:30px;
+  font-weight:400;line-height:1;display:flex;align-items:center;
+  justify-content:center}
+@media (prefers-reduced-motion:reduce){
+  .goal-thin-bar>span{transition:none}
+  .more-toggle .menu-chevron{transition:none}
+}

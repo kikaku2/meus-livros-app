@@ -44,7 +44,45 @@ para import/export (SAF + file chooser) e a busca de capas funciona
 via `fetch` porque o Open Library responde com CORS liberado
 (`access-control-allow-origin: *`, verificado em 2026-12-28).
 
-## Estado atual: v2.4 (2026-12-28, caminho do nota 10)
+## Estado atual: v2.5 (2026-12-28, visual clean)
+
+Proposta visual aprovada pelo Vinicius antes de programar; mudança
+só de apresentação/organização, nenhum recurso removido:
+
+- **Cabeçalho de uma linha**: ☰ à esquerda, "Meus Livros" discreto
+  no centro, ▦ e ◐ à direita. Sem título gigante, sem kicker e sem
+  resumo de contagens na home (o resumo continua no menu ☰ e nas
+  estatísticas).
+- **Busca em pílula** e **abas em texto com sublinhado** na ativa
+  (roláveis, contagens discretas), sem pílulas pesadas.
+- **Meta do ano em uma linha** ("Meta de 2026 · 29 de 50 livros")
+  com barrinha fina; sem meta, convite discreto de uma linha.
+  Toque leva às estatísticas/meta.
+- **Home com 2 prateleiras na frente** (Continuar lendo, com
+  progresso e ▶ de sessão; Próximos da fila, com 🎲 sortear
+  discreto no título). Top notas, Favoritos, Lidos recentes e
+  Citações ficam em **"Mais da biblioteca" recolhível** (fechada
+  por padrão, lembra a escolha entre aberturas nas configurações),
+  cada uma com "ver tudo" como antes. A citação em destaque
+  (favorita primeiro) aparece discreta acima da seção e não se
+  repete na prateleira de citações.
+- **Banner de backup fino**, de uma linha dispensável ("Agora não"
+  continua adiando 7 dias); com o backup automático do Android ele
+  praticamente não aparece.
+- **Filtros, ordenação e Capas/Grade/Planilha só nas listas**,
+  nunca na home; nas listas, chips menores e cartões sem moldura
+  (a capa manda), com respiro maior.
+- **FAB circular "+"** simples; menos selos sobre as capas da home
+  (só progresso, #N da fila e ★ nota em Top notas).
+- Mesma estrutura nos 3 temas; detalhe hero, menu ☰ recolhível,
+  sessão, citações, diagnóstico e backup automático intactos.
+  Alvos de toque ≥40px, foco visível, `prefers-reduced-motion`.
+
+Testes da lógica pura: **135 verificações** (inclui o layout da
+home clean). Harness de 1.000 livros sem regressão estrutural
+(home = prateleiras+meta+citações via `homeLayout`).
+
+### v2.4 (caminho do nota 10)
 
 Três frentes aprovadas pelo Vinicius:
 

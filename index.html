@@ -25,11 +25,7 @@
 <header class="top" id="top">
   <div class="top-row">
     <button class="icon-btn" id="btn-menu" title="Menu" aria-label="Abrir menu" aria-haspopup="dialog">☰</button>
-    <div class="top-title">
-      <div class="kicker">Minha biblioteca</div>
-      <h1>Meus Livros</h1>
-      <div class="sub" id="summary">Carregando…</div>
-    </div>
+    <h1 class="top-title">Meus Livros</h1>
     <div class="top-actions">
       <button class="icon-btn" id="btn-stats" title="Estatísticas" aria-label="Estatísticas">▦</button>
       <button class="icon-btn" id="btn-theme" title="Trocar tema" aria-label="Trocar tema">◐</button>
@@ -46,7 +42,10 @@
 </header>
 
 <div class="sticky-bar" id="sticky-bar">
-  <nav class="tabs segmented big" id="tabs" aria-label="Telas da biblioteca">
+  <div class="search-row">
+    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar livro, autor, ISBN…" autocomplete="off" aria-label="Buscar na biblioteca"></label>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="Telas da biblioteca">
     <button data-tab="home">Início</button>
     <button data-tab="lido">Lidos <span class="count" id="count-lido"></span></button>
     <button data-tab="lendo">Lendo <span class="count" id="count-lendo"></span></button>
@@ -54,19 +53,6 @@
     <button data-tab="pausado">Pausado <span class="count" id="count-pausado"></span></button>
     <button data-tab="abandonei">Abandonei <span class="count" id="count-abandonei"></span></button>
   </nav>
-  <div class="search-row">
-    <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Buscar livro, autor, ISBN…" autocomplete="off" aria-label="Buscar na biblioteca"></label>
-    <select id="sort" aria-label="Ordenar">
-      <option value="recentes">Recentes</option>
-      <option value="titulo">Título</option>
-      <option value="autor">Autor</option>
-      <option value="nota">Nota</option>
-      <option value="paginas">Páginas</option>
-      <option value="data">Data</option>
-      <option value="fila">Fila (prioridade)</option>
-      <option value="serie">Série</option>
-    </select>
-  </div>
   <div class="chips" id="genre-chips"></div>
   <div class="chips" id="tag-chips"></div>
 </div>
@@ -77,20 +63,31 @@
 </div>
 
 <div class="backup-banner" id="backup-banner" hidden>
-  <span>💾 Faz tempo que você não exporta um backup. Se este aparelho limpar os dados, a biblioteca some.</span>
-  <button class="btn small primary" id="btn-banner-backup">Fazer backup</button>
+  <span>💾 Faz tempo que você não exporta um backup.</span>
+  <button class="btn small primary" id="btn-banner-backup">Backup</button>
   <button class="btn small ghost" id="btn-banner-snooze">Agora não</button>
 </div>
 
 <div class="toolbar" id="toolbar">
   <div class="queue-row" id="queue-row" hidden>
-    <button class="btn small primary" id="btn-roulette">🎲 O que ler agora?</button>
-    <span class="hint">Sorteia do Quero ler (topo da fila tem mais chance). Ordene a fila no detalhe de cada livro.</span>
+    <button class="btn small ghost" id="btn-roulette">🎲 O que ler agora?</button>
   </div>
+  <div class="toolbar-row">
+    <select class="sort-select" id="sort" aria-label="Ordenar">
+      <option value="recentes">Recentes</option>
+      <option value="titulo">Título</option>
+      <option value="autor">Autor</option>
+      <option value="nota">Nota</option>
+      <option value="paginas">Páginas</option>
+      <option value="data">Data</option>
+      <option value="fila">Fila (prioridade)</option>
+      <option value="serie">Série</option>
+    </select>
   <div class="segmented views" id="view-seg">
     <button data-view="capas">Capas</button>
     <button data-view="grade">Grade</button>
     <button data-view="planilha">Planilha</button>
+  </div>
   </div>
 </div>
 
@@ -98,7 +95,7 @@
 <main id="list" class="list"></main>
 <div id="empty" class="empty" hidden></div>
 
-<button id="fab" class="fab" aria-label="Adicionar livro">+ Livro</button>
+<button id="fab" class="fab" aria-label="Adicionar livro" title="Adicionar livro">+</button>
 
 <!-- Menu lateral -->
 <div class="drawer-backdrop" id="drawer-backdrop" hidden>
@@ -169,7 +166,7 @@
         </div>
       </section>
     </nav>
-    <p class="hint">Meus Livros v2.4</p>
+    <p class="hint">Meus Livros v2.5</p>
   </aside>
 </div>
 
